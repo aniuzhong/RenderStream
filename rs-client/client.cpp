@@ -158,7 +158,19 @@ int RenderStreamClient::LoadSchema(const char* host, int port, const char* proje
         return 0;
 
     try {
-        schema_ = nlohmann::json::parse(res->body).get<rs::schema>();
+        auto body = nlohmann::json::parse(res->body);
+        if (body.contains("error")) {
+            if (on_log_)
+                on_log_("schema error: " + body.value("error", std::string("unknown")));
+            return 0;
+        }
+
+        schema_ = body.get<rs::schema>();
+        if (schema_.scenes.empty()) {
+            if (on_log_)
+                on_log_("schema has no scenes: " + std::string(project_path));
+            return 0;
+        }
 
         // Build parameter name→offset map and fill defaults
         param_map_.clear();
@@ -171,6 +183,7 @@ int RenderStreamClient::LoadSchema(const char* host, int port, const char* proje
                 case rs::param_type::transform: offset += 16; break;
                 case rs::param_type::number:
                 case rs::param_type::event: offset += 1; break;
+                case rs::param_type::array: offset += p.n_elements; break;
                 default: break;
                 }
             }
@@ -194,6 +207,9 @@ int RenderStreamClient::LoadSchema(const char* host, int port, const char* proje
                     for (int r = 0; r < 4; ++r)
                         for (int c = 0; c < 4; ++c)
                             param_values_[i++] = (r == c) ? 1.0f : 0.0f;
+                    break;
+                case rs::param_type::array:
+                    i += p.n_elements;
                     break;
                 default: break;
                 }

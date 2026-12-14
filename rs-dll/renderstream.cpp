@@ -56,8 +56,13 @@ extern "C" RENDER_STREAM_API void rs_unregisterErrorLoggingFunc()            { r
 extern "C" RENDER_STREAM_API void rs_unregisterVerboseLoggingFunc()          { rs::log::ClearVerboseCallback(); }
 
 extern "C" RENDER_STREAM_API RS_ERROR rs_initialise(int expectedVersionMajor, int expectedVersionMinor) {
-    (void)expectedVersionMajor;
-    (void)expectedVersionMinor;
+    if (expectedVersionMajor != RENDER_STREAM_VERSION_MAJOR ||
+        expectedVersionMinor != RENDER_STREAM_VERSION_MINOR) {
+        rs::log::Error("[rs_initialise] incompatible API version %d.%d (expected %d.%d)",
+                       expectedVersionMajor, expectedVersionMinor,
+                       RENDER_STREAM_VERSION_MAJOR, RENDER_STREAM_VERSION_MINOR);
+        return RS_ERROR_INCOMPATIBLE_VERSION;
+    }
 
 #ifndef RS_SENDER_NOVANDI
     if (!NDIlib_initialize()) {
@@ -296,6 +301,11 @@ extern "C" RENDER_STREAM_API RS_ERROR rs_getFrameImageData(uint64_t schemaHash, 
 
 extern "C" RENDER_STREAM_API RS_ERROR rs_getFrameImage2(int64_t, const SenderFrame*) {
     return RS_ERROR_NOTFOUND;
+}
+
+extern "C" RENDER_STREAM_API RS_ERROR rs_registerTextureParams() {
+    // Texture parameter registration is not implemented in the custom DLL yet.
+    return RS_ERROR_SUCCESS;
 }
 
 extern "C" RENDER_STREAM_API RS_ERROR rs_getFrameText(uint64_t schemaHash, uint32_t textParamIndex, const char** outTextPtr) {

@@ -250,6 +250,7 @@ enum class param_type : uint32_t {
     text      = 4,  // RS_PARAMETER_TEXT
     event     = 5,  // RS_PARAMETER_EVENT
     skeleton  = 6,  // RS_PARAMETER_SKELETON
+    array     = 7,  // RS_PARAMETER_ARRAY
 };
 
 enum class dmx_type : uint32_t {
@@ -281,6 +282,7 @@ struct remote_parameter {
     int32_t                  dmx_offset = -1;
     dmx_type                 dmx        = dmx_type::default_dmx;
     uint32_t                 flags      = 0;
+    uint32_t                 n_elements = 1;
 };
 
 struct scene {
@@ -294,8 +296,10 @@ struct schema {
     std::string              engine_version;
     std::string              plugin_version;
     std::string              info;
+    ::RSColourSpace          working_colour_space = RS_COLOUR_SPACE_UNKNOWN;
     std::vector<std::string> channels;
     std::vector<scene>       scenes;
+    int32_t                  default_scene_index = -1;
 
     size_t bytes() const;
     ::Schema* to_c(void* buffer, size_t buffer_size) const;
@@ -356,6 +360,7 @@ inline void to_json(nlohmann::json& j, const remote_parameter& p) {
     j["dmxOffset"] = p.dmx_offset;
     j["dmxType"]   = static_cast<uint32_t>(p.dmx);
     j["flags"]     = p.flags;
+    j["nElements"] = p.n_elements;
 }
 
 inline void from_json(const nlohmann::json& j, remote_parameter& p) {
@@ -363,7 +368,7 @@ inline void from_json(const nlohmann::json& j, remote_parameter& p) {
     p.display_name = j.value("displayName", "");
     p.key          = j.value("key",         "");
     auto raw_type  = j.value("type",        0u);
-    p.type         = (raw_type <= 6) ? static_cast<param_type>(raw_type) : param_type::number;
+    p.type         = (raw_type <= 7) ? static_cast<param_type>(raw_type) : param_type::number;
 
     switch (p.type) {
     case param_type::number:
@@ -393,6 +398,7 @@ inline void from_json(const nlohmann::json& j, remote_parameter& p) {
     auto raw_dmx = j.value("dmxType", 0u);
     p.dmx        = (raw_dmx <= 2) ? static_cast<dmx_type>(raw_dmx) : dmx_type::default_dmx;
     p.flags      = j.value("flags", 0u);
+    p.n_elements = j.value("nElements", 1u);
 }
 
 inline void to_json(nlohmann::json& j, const scene& s) {
@@ -415,8 +421,10 @@ inline void to_json(nlohmann::json& j, const schema& s) {
     j["engineVersion"] = s.engine_version;
     j["pluginVersion"] = s.plugin_version;
     j["info"]          = s.info;
+    j["workingColourSpace"] = static_cast<uint32_t>(s.working_colour_space);
     j["channels"]      = s.channels;
     j["scenes"]        = s.scenes;
+    j["defaultSceneIndex"] = s.default_scene_index;
 }
 
 inline void from_json(const nlohmann::json& j, schema& s) {
@@ -424,6 +432,10 @@ inline void from_json(const nlohmann::json& j, schema& s) {
     s.engine_version = j.value("engineVersion", "");
     s.plugin_version = j.value("pluginVersion", "");
     s.info           = j.value("info",          "");
+    auto raw_colour_space = j.value("workingColourSpace", 0u);
+    s.working_colour_space = (raw_colour_space <= 7)
+        ? static_cast<::RSColourSpace>(raw_colour_space) : RS_COLOUR_SPACE_UNKNOWN;
+    s.default_scene_index = j.value("defaultSceneIndex", -1);
     auto it_ch = j.find("channels");
     if (it_ch != j.end() && it_ch->is_array())
         for (const auto& c : *it_ch)
@@ -512,6 +524,8 @@ inline ::Schema* schema::to_c(void* buffer, size_t buffer_size) const {
     write_c_str(base, off, engine_version, &s->engineVersion);
     write_c_str(base, off, plugin_version, &s->pluginVersion);
     write_c_str(base, off, info,           &s->info);
+    s->workingColourSpace = working_colour_space;
+    s->defaultSceneIndex = default_scene_index;
 
     // Channels
     s->channels.nChannels = static_cast<uint32_t>(channels.size());
@@ -583,6 +597,7 @@ inline ::Schema* schema::to_c(void* buffer, size_t buffer_size) const {
                     c_p.dmxOffset = cpp_p.dmx_offset;
                     c_p.dmxType   = static_cast<::RemoteParameterDmxType>(static_cast<uint32_t>(cpp_p.dmx));
                     c_p.flags     = cpp_p.flags;
+                    c_p.nElements = cpp_p.n_elements;
                 }
             }
         }
@@ -600,6 +615,8 @@ inline schema schema::from_c(const ::Schema* s) {
     if (s->engineVersion) result.engine_version = s->engineVersion;
     if (s->pluginVersion) result.plugin_version = s->pluginVersion;
     if (s->info)          result.info           = s->info;
+    result.working_colour_space = s->workingColourSpace;
+    result.default_scene_index = s->defaultSceneIndex;
 
     for (uint32_t i = 0; i < s->channels.nChannels; ++i) {
         const char* ch = (s->channels.channels) ? s->channels.channels[i] : nullptr;
@@ -619,7 +636,7 @@ inline schema schema::from_c(const ::Schema* s) {
             if (c_p.group)       p.group        = c_p.group;
             if (c_p.displayName) p.display_name = c_p.displayName;
             if (c_p.key)         p.key          = c_p.key;
-            p.type = (static_cast<uint32_t>(c_p.type) <= 6)
+            p.type = (static_cast<uint32_t>(c_p.type) <= 7)
                 ? static_cast<param_type>(c_p.type) : param_type::number;
 
             switch (c_p.type) {
@@ -652,6 +669,7 @@ inline schema schema::from_c(const ::Schema* s) {
             p.dmx = (static_cast<uint32_t>(c_p.dmxType) <= 2)
                 ? static_cast<dmx_type>(c_p.dmxType) : dmx_type::default_dmx;
             p.flags = c_p.flags;
+            p.n_elements = c_p.nElements;
 
             sc.parameters.push_back(std::move(p));
         }
