@@ -172,6 +172,20 @@ extern "C" RENDER_STREAM_API RS_ERROR rs_setSchema(Schema* schema) {
             scene.hash = std::hash<std::string>{}(scene.name);
             rs::log::Info("[rs_setSchema] scene[%u] '%s' hash=%llu", i, scene.name, static_cast<unsigned long long>(scene.hash));
         }
+
+        for (uint32_t k = 0; k < scene.nParameters && scene.parameters; ++k) {
+            auto& parameter = scene.parameters[k];
+            if (parameter.type == RS_PARAMETER_ARRAY) {
+                if (parameter.nElements == 0) {
+                    rs::log::Error("[rs_setSchema] array parameter '%s' has zero elements",
+                                   parameter.key ? parameter.key : "(unnamed)");
+                }
+            } else if (parameter.nElements == 0) {
+                // RS3.0's nElements is primarily for arrays; keep non-array
+                // parameters at one element for consistency with d3.
+                parameter.nElements = 1;
+            }
+        }
     }
     return RS_ERROR_SUCCESS;
 }
@@ -262,12 +276,16 @@ extern "C" RENDER_STREAM_API RS_ERROR rs_getFrameParameters(uint64_t schemaHash,
     if (!g_link)
         return RS_ERROR_UNSPECIFIED;
 
+    // Always start from a deterministic zero-filled buffer. This matters for
+    // RS_PARAMETER_ARRAY, where the schema may request more elements than the
+    // current tick provides.
+    memset(outParameterData, 0, static_cast<size_t>(outParameterDataSize));
+
     const auto& vals = g_link->Published().param_values;
     if (vals.empty()) {
         static int s_warn = 0;
         if (++s_warn <= 5)
             rs::log::Info("[rs_getFrameParameters] hash=%llu: no param_values in this tick", static_cast<unsigned long long>(schemaHash));
-        memset(outParameterData, 0, static_cast<size_t>(outParameterDataSize));
         return RS_ERROR_SUCCESS;
     }
 
@@ -300,11 +318,23 @@ extern "C" RENDER_STREAM_API RS_ERROR rs_getFrameImageData(uint64_t schemaHash, 
 }
 
 extern "C" RENDER_STREAM_API RS_ERROR rs_getFrameImage2(int64_t, const SenderFrame*) {
+    static bool s_logged = false;
+    if (!s_logged) {
+        s_logged = true;
+        rs::log::Info("[rs_getFrameImage2] image/texture transport is not implemented in the custom DLL");
+    }
     return RS_ERROR_NOTFOUND;
 }
 
 extern "C" RENDER_STREAM_API RS_ERROR rs_registerTextureParams() {
-    // Texture parameter registration is not implemented in the custom DLL yet.
+    // The custom rs-client currently sends image metadata only, not pixels.
+    // Keep this as an explicit success stub so the RS3.0 plugin can call it;
+    // full texture parameter transport is a separate feature.
+    static bool s_logged = false;
+    if (!s_logged) {
+        s_logged = true;
+        rs::log::Info("[rs_registerTextureParams] texture parameter transport is not implemented; returning success");
+    }
     return RS_ERROR_SUCCESS;
 }
 
