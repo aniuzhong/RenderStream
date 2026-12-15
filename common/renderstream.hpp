@@ -1,13 +1,19 @@
 #pragma once
 
+#include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <optional>
+#include <ranges>
+#include <span>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -109,41 +115,149 @@ inline void to_json(nlohmann::json& j, const ProfilingEntry& pe) {
 }
 
 // ============================================================
-// Shared flat-buffer helpers
+// Shared helpers - flat C buffer conversion and JSON arrays
 // ============================================================
 
-namespace {
-
-constexpr size_t kNullOff = SIZE_MAX;
+namespace rs::detail {
 
 inline size_t align_up(size_t offset, size_t alignment) {
     return (offset + alignment - 1) & ~(alignment - 1);
 }
 
-// Measure one string: returns offset in flat buffer (kNullOff if empty),
-// advances |off| past string data + null terminator.
-inline size_t measure_c_str(size_t& off, const std::string& s) {
-    if (s.empty())
-        return kNullOff;
-    size_t pos = off;
-    off += s.size() + 1;
-    return pos;
-}
-
-// Write one string into flat buffer at |base[off]|, set output pointer,
-// advance |off|.  Empty string -> nullptr.
-inline void write_c_str(uint8_t* base, size_t& off, const std::string& s, const char** out) {
-    if (s.empty()) {
-        *out = nullptr;
+template <typename T>
+inline void reserve_array(size_t& off, size_t count) {
+    if (count == 0)
         return;
-    }
-    char* dst = reinterpret_cast<char*>(base + off);
-    std::memcpy(dst, s.c_str(), s.size() + 1);
-    *out = dst;
-    off += s.size() + 1;
+    off = align_up(off, alignof(T));
+    off += count * sizeof(T);
 }
 
-}  // namespace
+inline void measure_c_str(size_t& off, std::string_view s) {
+    if (!s.empty())
+        off += s.size() + 1;
+}
+
+template <typename... Strings>
+inline void measure_c_strs(size_t& off, const Strings&... strings) {
+    (measure_c_str(off, strings), ...);
+}
+
+inline void reserve_string_array(size_t& off, const std::vector<std::string>& strings) {
+    reserve_array<const char*>(off, strings.size());
+    for (const auto& s : strings)
+        measure_c_str(off, s);
+}
+
+template <typename T>
+inline std::vector<T> read_json_array(const nlohmann::json& j, const char* key) {
+    auto it = j.find(key);
+    if (it == j.end() || !it->is_array())
+        return {};
+    return *it
+         | std::views::transform([](const nlohmann::json& e) { return e.get<T>(); })
+         | std::ranges::to<std::vector<T>>();
+}
+
+template <typename T, typename Fn>
+inline std::vector<T> read_json_array(const nlohmann::json& j, const char* key, Fn&& fn) {
+    auto it = j.find(key);
+    if (it == j.end() || !it->is_array())
+        return {};
+    return *it
+         | std::views::transform(std::forward<Fn>(fn))
+         | std::ranges::to<std::vector<T>>();
+}
+
+template <typename Range, typename Fn>
+inline nlohmann::json to_json_array(Range&& range, Fn&& fn) {
+    auto arr = nlohmann::json::array();
+    for (auto&& item : range)
+        arr.push_back(fn(item));
+    return arr;
+}
+
+inline std::string read_c_str(const char* s) {
+    return s ? std::string(s) : std::string{};
+}
+
+inline std::vector<std::string> read_c_string_array(const char* const* arr, uint32_t count) {
+    if (!arr || count == 0)
+        return {};
+    return std::span<const char* const>(arr, count)
+         | std::views::transform([](const char* s) { return read_c_str(s); })
+         | std::ranges::to<std::vector<std::string>>();
+}
+
+class FlatBufferWriter {
+public:
+    explicit FlatBufferWriter(void* buffer)
+        : base_(static_cast<std::byte*>(buffer)) {}
+
+    size_t offset() const { return offset_; }
+
+    template <typename T>
+    T* alloc(size_t count = 1) {
+        if (count == 0)
+            return nullptr;
+        offset_ = align_up(offset_, alignof(T));
+        auto* ptr = reinterpret_cast<T*>(base_ + offset_);
+        std::memset(ptr, 0, count * sizeof(T));
+        offset_ += count * sizeof(T);
+        return ptr;
+    }
+
+    const char* write_c_str(std::string_view s) {
+        if (s.empty())
+            return nullptr;
+        auto* dst = reinterpret_cast<char*>(base_ + offset_);
+        std::memcpy(dst, s.data(), s.size());
+        dst[s.size()] = '\0';
+        offset_ += s.size() + 1;
+        return dst;
+    }
+
+    const char** write_string_array(const std::vector<std::string>& strings) {
+        auto** arr = alloc<const char*>(strings.size());
+        if (!arr)
+            return nullptr;
+        for (size_t i = 0; i < strings.size(); ++i)
+            arr[i] = write_c_str(strings[i]);
+        return arr;
+    }
+
+private:
+    std::byte* base_;
+    size_t     offset_ = 0;
+};
+
+}  // namespace rs::detail
+
+// =================================================================
+// Transform / Skeleton - JSON serialization (global scope: C types)
+// =================================================================
+
+inline void to_json(nlohmann::json& j, const Transform& t) {
+    j = {{"x",  t.x },
+         {"y",  t.y },
+         {"z",  t.z },
+         {"rx", t.rx},
+         {"ry", t.ry},
+         {"rz", t.rz},
+         {"rw", t.rw}};
+}
+
+inline void from_json(const nlohmann::json& j, Transform& t) {
+    t.x  = j.value("x", 0.0f);
+    t.y  = j.value("y", 0.0f);
+    t.z  = j.value("z", 0.0f);
+    t.rx = j.value("rx", 0.0f);
+    t.ry = j.value("ry", 0.0f);
+    t.rz = j.value("rz", 0.0f);
+    t.rw = j.value("rw", 1.0f);
+}
+
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SkeletonJointDesc, id, parentId, transform)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SkeletonJointPose, id, transform)
 
 // ============================================================
 // C++ data models - namespace rs
@@ -170,9 +284,7 @@ struct stream_description {
 
     size_t bytes() const {
         size_t n = 0;
-        if (!channel.empty())      n += channel.size() + 1;
-        if (!name.empty())         n += name.size() + 1;
-        if (!mapping_name.empty()) n += mapping_name.size() + 1;
+        detail::measure_c_strs(n, channel, name, mapping_name);
         return n;
     }
 
@@ -186,12 +298,11 @@ struct stream_description {
         dst->clipping   = clipping;
         dst->iFragment  = fragment;
 
-        uint8_t* base = reinterpret_cast<uint8_t*>(str_pool);
-        size_t   off = 0;
-        write_c_str(base, off, channel,      &dst->channel);
-        write_c_str(base, off, name,         &dst->name);
-        write_c_str(base, off, mapping_name, &dst->mappingName);
-        return off;
+        detail::FlatBufferWriter writer(str_pool);
+        dst->channel     = writer.write_c_str(channel);
+        dst->name        = writer.write_c_str(name);
+        dst->mappingName = writer.write_c_str(mapping_name);
+        return writer.offset();
     }
 };
 
@@ -204,7 +315,7 @@ inline void to_json(nlohmann::json& j, const stream_description& s) {
         {"name",        s.name},
         {"width",       s.width},
         {"height",      s.height},
-        {"format",      static_cast<uint32_t>(s.format)},
+        {"format",      std::to_underlying(s.format)},
         {"clipping",    s.clipping},
         {"mappingName", s.mapping_name},
         {"fragment",    s.fragment},
@@ -224,18 +335,6 @@ inline void from_json(const nlohmann::json& j, stream_description& s) {
     s.format       = static_cast<RSPixelFormat>(j.value("format", 1u));
     if (j.contains("clipping"))
         from_json(j["clipping"], s.clipping);
-}
-
-inline void to_json(nlohmann::json& j, const std::vector<stream_description>& v) {
-    j = nlohmann::json::array();
-    for (const auto& s : v)
-        j.push_back(s);
-}
-
-inline void from_json(const nlohmann::json& j, std::vector<stream_description>& v) {
-    v.clear();
-    for (const auto& e : j)
-        v.push_back(e.get<stream_description>());
 }
 
 // ============================================================
@@ -338,7 +437,7 @@ inline void to_json(nlohmann::json& j, const remote_parameter& p) {
     j["group"]       = p.group;
     j["displayName"] = p.display_name;
     j["key"]         = p.key;
-    j["type"]        = static_cast<uint32_t>(p.type);
+    j["type"]        = std::to_underlying(p.type);
 
     if (p.type == param_type::number || p.type == param_type::event) {
         if (auto* nd = std::get_if<number_defaults>(&p.defaults)) {
@@ -358,7 +457,7 @@ inline void to_json(nlohmann::json& j, const remote_parameter& p) {
 
     j["options"]   = p.options;
     j["dmxOffset"] = p.dmx_offset;
-    j["dmxType"]   = static_cast<uint32_t>(p.dmx);
+    j["dmxType"]   = std::to_underlying(p.dmx);
     j["flags"]     = p.flags;
     j["nElements"] = p.n_elements;
 }
@@ -368,7 +467,8 @@ inline void from_json(const nlohmann::json& j, remote_parameter& p) {
     p.display_name = j.value("displayName", "");
     p.key          = j.value("key",         "");
     auto raw_type  = j.value("type",        0u);
-    p.type         = (raw_type <= 7) ? static_cast<param_type>(raw_type) : param_type::number;
+    p.type         = (raw_type <= std::to_underlying(param_type::array))
+        ? static_cast<param_type>(raw_type) : param_type::number;
 
     switch (p.type) {
     case param_type::number:
@@ -381,22 +481,18 @@ inline void from_json(const nlohmann::json& j, remote_parameter& p) {
         };
         break;
     case param_type::text:
-        p.defaults = text_defaults{j.value("defaultValue", "")};
+        p.defaults = text_defaults{.default_value = j.value("defaultValue", "")};
         break;
     default:
         p.defaults = std::monostate{};
         break;
     }
 
-    p.options.clear();
-    auto it = j.find("options");
-    if (it != j.end() && it->is_array())
-        for (const auto& o : *it)
-            p.options.push_back(o.get<std::string>());
-
+    p.options = detail::read_json_array<std::string>(j, "options");
     p.dmx_offset = j.value("dmxOffset", -1);
     auto raw_dmx = j.value("dmxType", 0u);
-    p.dmx        = (raw_dmx <= 2) ? static_cast<dmx_type>(raw_dmx) : dmx_type::default_dmx;
+    p.dmx        = (raw_dmx <= std::to_underlying(dmx_type::dmx16_be))
+        ? static_cast<dmx_type>(raw_dmx) : dmx_type::default_dmx;
     p.flags      = j.value("flags", 0u);
     p.n_elements = j.value("nElements", 1u);
 }
@@ -410,10 +506,7 @@ inline void to_json(nlohmann::json& j, const scene& s) {
 inline void from_json(const nlohmann::json& j, scene& s) {
     s.name = j.value("name", "");
     s.hash = j.value("hash", 0ull);
-    auto it = j.find("parameters");
-    if (it != j.end() && it->is_array())
-        for (const auto& jp : *it)
-            s.parameters.push_back(jp.get<remote_parameter>());
+    s.parameters = detail::read_json_array<remote_parameter>(j, "parameters");
 }
 
 inline void to_json(nlohmann::json& j, const schema& s) {
@@ -421,7 +514,7 @@ inline void to_json(nlohmann::json& j, const schema& s) {
     j["engineVersion"] = s.engine_version;
     j["pluginVersion"] = s.plugin_version;
     j["info"]          = s.info;
-    j["workingColourSpace"] = static_cast<uint32_t>(s.working_colour_space);
+    j["workingColourSpace"] = std::to_underlying(s.working_colour_space);
     j["channels"]      = s.channels;
     j["scenes"]        = s.scenes;
     j["defaultSceneIndex"] = s.default_scene_index;
@@ -433,17 +526,12 @@ inline void from_json(const nlohmann::json& j, schema& s) {
     s.plugin_version = j.value("pluginVersion", "");
     s.info           = j.value("info",          "");
     auto raw_colour_space = j.value("workingColourSpace", 0u);
-    s.working_colour_space = (raw_colour_space <= 7)
+    constexpr auto kMaxColourSpace = static_cast<uint32_t>(std::to_underlying(RS_COLOUR_SPACE_P3DCI));
+    s.working_colour_space = (raw_colour_space <= kMaxColourSpace)
         ? static_cast<::RSColourSpace>(raw_colour_space) : RS_COLOUR_SPACE_UNKNOWN;
     s.default_scene_index = j.value("defaultSceneIndex", -1);
-    auto it_ch = j.find("channels");
-    if (it_ch != j.end() && it_ch->is_array())
-        for (const auto& c : *it_ch)
-            s.channels.push_back(c.get<std::string>());
-    auto it_sc = j.find("scenes");
-    if (it_sc != j.end() && it_sc->is_array())
-        for (const auto& js : *it_sc)
-            s.scenes.push_back(js.get<scene>());
+    s.channels = detail::read_json_array<std::string>(j, "channels");
+    s.scenes   = detail::read_json_array<scene>(j, "scenes");
 }
 
 // ============================================================
@@ -452,154 +540,78 @@ inline void from_json(const nlohmann::json& j, schema& s) {
 
 inline size_t schema::bytes() const {
     size_t off = 0;
+    detail::reserve_array<::Schema>(off, 1);
+    detail::measure_c_strs(off, engine_name, engine_version, plugin_version, info);
+    detail::reserve_string_array(off, channels);
 
-    off = align_up(off, alignof(::Schema));
-    off += sizeof(::Schema);
-
-    // Top-level strings
-    measure_c_str(off, engine_name);
-    measure_c_str(off, engine_version);
-    measure_c_str(off, plugin_version);
-    measure_c_str(off, info);
-
-    // Channels
-    if (!channels.empty()) {
-        off = align_up(off, alignof(const char*));
-        off += channels.size() * sizeof(const char*);
-        for (const auto& ch : channels)
-            measure_c_str(off, ch);
-    }
-
-    // Scenes
-    if (!scenes.empty()) {
-        off = align_up(off, alignof(::RemoteParameters));
-        off += scenes.size() * sizeof(::RemoteParameters);
-
-        for (const auto& sc : scenes) {
-            measure_c_str(off, sc.name);
-
-            if (!sc.parameters.empty()) {
-                off = align_up(off, alignof(::RemoteParameter));
-                off += sc.parameters.size() * sizeof(::RemoteParameter);
-
-                for (const auto& p : sc.parameters) {
-                    measure_c_str(off, p.group);
-                    measure_c_str(off, p.display_name);
-                    measure_c_str(off, p.key);
-
-                    if (p.type == param_type::text) {
-                        if (auto* td = std::get_if<text_defaults>(&p.defaults))
-                            measure_c_str(off, td->default_value);
-                    }
-
-                    if (!p.options.empty()) {
-                        off = align_up(off, alignof(const char*));
-                        off += p.options.size() * sizeof(const char*);
-                        for (const auto& o : p.options)
-                            measure_c_str(off, o);
-                    }
-                }
+    detail::reserve_array<::RemoteParameters>(off, scenes.size());
+    for (const auto& sc : scenes) {
+        detail::measure_c_str(off, sc.name);
+        detail::reserve_array<::RemoteParameter>(off, sc.parameters.size());
+        for (const auto& p : sc.parameters) {
+            detail::measure_c_strs(off, p.group, p.display_name, p.key);
+            if (p.type == param_type::text) {
+                if (auto* td = std::get_if<text_defaults>(&p.defaults))
+                    detail::measure_c_str(off, td->default_value);
             }
+            detail::reserve_string_array(off, p.options);
         }
     }
-
     return off;
 }
 
 inline ::Schema* schema::to_c(void* buffer, size_t buffer_size) const {
-    size_t needed = bytes();
-    if (!buffer || buffer_size < needed)
+    if (!buffer || buffer_size < bytes())
         return nullptr;
 
-    uint8_t* base = static_cast<uint8_t*>(buffer);
-    size_t   off  = 0;
-
-    off = align_up(0, alignof(::Schema));
-    auto* s = reinterpret_cast<::Schema*>(base + off);
-    std::memset(s, 0, sizeof(::Schema));
-    off += sizeof(::Schema);
-
-    // Top-level strings
-    write_c_str(base, off, engine_name,    &s->engineName);
-    write_c_str(base, off, engine_version, &s->engineVersion);
-    write_c_str(base, off, plugin_version, &s->pluginVersion);
-    write_c_str(base, off, info,           &s->info);
+    detail::FlatBufferWriter writer(buffer);
+    auto* s = writer.alloc<::Schema>();
+    s->engineName    = writer.write_c_str(engine_name);
+    s->engineVersion = writer.write_c_str(engine_version);
+    s->pluginVersion = writer.write_c_str(plugin_version);
+    s->info          = writer.write_c_str(info);
     s->workingColourSpace = working_colour_space;
     s->defaultSceneIndex = default_scene_index;
 
-    // Channels
     s->channels.nChannels = static_cast<uint32_t>(channels.size());
-    if (!channels.empty()) {
-        off = align_up(off, alignof(const char*));
-        auto* ch_arr = reinterpret_cast<const char**>(base + off);
-        s->channels.channels = ch_arr;
-        off += channels.size() * sizeof(const char*);
-        for (size_t i = 0; i < channels.size(); ++i)
-            write_c_str(base, off, channels[i], &ch_arr[i]);
-    }
+    s->channels.channels = writer.write_string_array(channels);
 
-    // Scenes
     s->scenes.nScenes = static_cast<uint32_t>(scenes.size());
-    if (!scenes.empty()) {
-        off = align_up(off, alignof(::RemoteParameters));
-        auto* sc_arr = reinterpret_cast<::RemoteParameters*>(base + off);
-        s->scenes.scenes = sc_arr;
-        off += scenes.size() * sizeof(::RemoteParameters);
+    s->scenes.scenes = writer.alloc<::RemoteParameters>(scenes.size());
+    for (size_t i = 0; i < scenes.size(); ++i) {
+        const auto& cpp_sc = scenes[i];
+        auto& c_sc = s->scenes.scenes[i];
+        c_sc.name = writer.write_c_str(cpp_sc.name);
+        c_sc.hash = cpp_sc.hash;
+        c_sc.nParameters = static_cast<uint32_t>(cpp_sc.parameters.size());
+        c_sc.parameters = writer.alloc<::RemoteParameter>(cpp_sc.parameters.size());
 
-        for (size_t i = 0; i < scenes.size(); ++i) {
-            ::RemoteParameters& c_sc = sc_arr[i];
-            std::memset(&c_sc, 0, sizeof(::RemoteParameters));
-            const auto& cpp_sc = scenes[i];
+        for (size_t k = 0; k < cpp_sc.parameters.size(); ++k) {
+            const auto& cpp_p = cpp_sc.parameters[k];
+            auto& c_p = c_sc.parameters[k];
+            c_p.group       = writer.write_c_str(cpp_p.group);
+            c_p.displayName = writer.write_c_str(cpp_p.display_name);
+            c_p.key         = writer.write_c_str(cpp_p.key);
+            c_p.type = static_cast<::RemoteParameterType>(std::to_underlying(cpp_p.type));
 
-            write_c_str(base, off, cpp_sc.name, &c_sc.name);
-            c_sc.hash = cpp_sc.hash;
-
-            c_sc.nParameters = static_cast<uint32_t>(cpp_sc.parameters.size());
-            if (!cpp_sc.parameters.empty()) {
-                off = align_up(off, alignof(::RemoteParameter));
-                auto* p_arr = reinterpret_cast<::RemoteParameter*>(base + off);
-                c_sc.parameters = p_arr;
-                off += cpp_sc.parameters.size() * sizeof(::RemoteParameter);
-
-                for (size_t k = 0; k < cpp_sc.parameters.size(); ++k) {
-                    ::RemoteParameter& c_p = p_arr[k];
-                    std::memset(&c_p, 0, sizeof(::RemoteParameter));
-                    const auto& cpp_p = cpp_sc.parameters[k];
-
-                    write_c_str(base, off, cpp_p.group,        &c_p.group);
-                    write_c_str(base, off, cpp_p.display_name, &c_p.displayName);
-                    write_c_str(base, off, cpp_p.key,          &c_p.key);
-
-                    c_p.type = static_cast<::RemoteParameterType>(static_cast<uint32_t>(cpp_p.type));
-
-                    if (cpp_p.type == param_type::number || cpp_p.type == param_type::event) {
-                        if (auto* nd = std::get_if<number_defaults>(&cpp_p.defaults)) {
-                            c_p.defaults.number.min          = nd->min;
-                            c_p.defaults.number.max          = nd->max;
-                            c_p.defaults.number.step         = nd->step;
-                            c_p.defaults.number.defaultValue = nd->default_value;
-                        }
-                    } else if (cpp_p.type == param_type::text) {
-                        if (auto* td = std::get_if<text_defaults>(&cpp_p.defaults))
-                            write_c_str(base, off, td->default_value, &c_p.defaults.text.defaultValue);
-                    }
-
-                    c_p.nOptions = static_cast<uint32_t>(cpp_p.options.size());
-                    if (!cpp_p.options.empty()) {
-                        off = align_up(off, alignof(const char*));
-                        auto* opt_arr = reinterpret_cast<const char**>(base + off);
-                        c_p.options = opt_arr;
-                        off += cpp_p.options.size() * sizeof(const char*);
-                        for (size_t o = 0; o < cpp_p.options.size(); ++o)
-                            write_c_str(base, off, cpp_p.options[o], &opt_arr[o]);
-                    }
-
-                    c_p.dmxOffset = cpp_p.dmx_offset;
-                    c_p.dmxType   = static_cast<::RemoteParameterDmxType>(static_cast<uint32_t>(cpp_p.dmx));
-                    c_p.flags     = cpp_p.flags;
-                    c_p.nElements = cpp_p.n_elements;
+            if (cpp_p.type == param_type::number || cpp_p.type == param_type::event) {
+                if (auto* nd = std::get_if<number_defaults>(&cpp_p.defaults)) {
+                    c_p.defaults.number.min          = nd->min;
+                    c_p.defaults.number.max          = nd->max;
+                    c_p.defaults.number.step         = nd->step;
+                    c_p.defaults.number.defaultValue = nd->default_value;
                 }
+            } else if (cpp_p.type == param_type::text) {
+                if (auto* td = std::get_if<text_defaults>(&cpp_p.defaults))
+                    c_p.defaults.text.defaultValue = writer.write_c_str(td->default_value);
             }
+
+            c_p.nOptions = static_cast<uint32_t>(cpp_p.options.size());
+            c_p.options  = writer.write_string_array(cpp_p.options);
+            c_p.dmxOffset = cpp_p.dmx_offset;
+            c_p.dmxType   = static_cast<::RemoteParameterDmxType>(std::to_underlying(cpp_p.dmx));
+            c_p.flags     = cpp_p.flags;
+            c_p.nElements = cpp_p.n_elements;
         }
     }
 
@@ -611,67 +623,63 @@ inline schema schema::from_c(const ::Schema* s) {
     if (!s)
         return result;
 
-    if (s->engineName)    result.engine_name    = s->engineName;
-    if (s->engineVersion) result.engine_version = s->engineVersion;
-    if (s->pluginVersion) result.plugin_version = s->pluginVersion;
-    if (s->info)          result.info           = s->info;
+    result.engine_name    = detail::read_c_str(s->engineName);
+    result.engine_version = detail::read_c_str(s->engineVersion);
+    result.plugin_version = detail::read_c_str(s->pluginVersion);
+    result.info           = detail::read_c_str(s->info);
     result.working_colour_space = s->workingColourSpace;
     result.default_scene_index = s->defaultSceneIndex;
+    result.channels = detail::read_c_string_array(s->channels.channels, s->channels.nChannels);
 
-    for (uint32_t i = 0; i < s->channels.nChannels; ++i) {
-        const char* ch = (s->channels.channels) ? s->channels.channels[i] : nullptr;
-        result.channels.emplace_back(ch ? ch : "");
-    }
+    if (!s->scenes.scenes)
+        return result;
 
     for (uint32_t i = 0; i < s->scenes.nScenes; ++i) {
-        const ::RemoteParameters& c_sc = s->scenes.scenes[i];
+        const auto& c_sc = s->scenes.scenes[i];
         scene sc;
-        if (c_sc.name) sc.name = c_sc.name;
+        sc.name = detail::read_c_str(c_sc.name);
         sc.hash = c_sc.hash;
+        if (c_sc.parameters) {
+            sc.parameters.reserve(c_sc.nParameters);
+            for (uint32_t k = 0; k < c_sc.nParameters; ++k) {
+                const auto& c_p = c_sc.parameters[k];
+                remote_parameter p;
+                p.group        = detail::read_c_str(c_p.group);
+                p.display_name = detail::read_c_str(c_p.displayName);
+                p.key          = detail::read_c_str(c_p.key);
+                const auto raw_type = static_cast<uint32_t>(std::to_underlying(c_p.type));
+                p.type = (raw_type <= std::to_underlying(param_type::array))
+                    ? static_cast<param_type>(raw_type) : param_type::number;
 
-        for (uint32_t k = 0; k < c_sc.nParameters; ++k) {
-            const ::RemoteParameter& c_p = c_sc.parameters[k];
-            remote_parameter p;
+                switch (c_p.type) {
+                case RS_PARAMETER_NUMBER:
+                case RS_PARAMETER_EVENT:
+                    p.defaults = number_defaults{
+                        .min           = c_p.defaults.number.min,
+                        .max           = c_p.defaults.number.max,
+                        .step          = c_p.defaults.number.step,
+                        .default_value = c_p.defaults.number.defaultValue,
+                    };
+                    break;
+                case RS_PARAMETER_TEXT:
+                    p.defaults = text_defaults{
+                        .default_value = detail::read_c_str(c_p.defaults.text.defaultValue),
+                    };
+                    break;
+                default:
+                    p.defaults = std::monostate{};
+                    break;
+                }
 
-            if (c_p.group)       p.group        = c_p.group;
-            if (c_p.displayName) p.display_name = c_p.displayName;
-            if (c_p.key)         p.key          = c_p.key;
-            p.type = (static_cast<uint32_t>(c_p.type) <= 7)
-                ? static_cast<param_type>(c_p.type) : param_type::number;
-
-            switch (c_p.type) {
-            case RS_PARAMETER_NUMBER:
-            case RS_PARAMETER_EVENT:
-                p.defaults = number_defaults{
-                    c_p.defaults.number.min,
-                    c_p.defaults.number.max,
-                    c_p.defaults.number.step,
-                    c_p.defaults.number.defaultValue,
-                };
-                break;
-            case RS_PARAMETER_TEXT:
-                p.defaults = text_defaults{
-                    c_p.defaults.text.defaultValue
-                        ? c_p.defaults.text.defaultValue : "",
-                };
-                break;
-            default:
-                p.defaults = std::monostate{};
-                break;
+                p.options = detail::read_c_string_array(c_p.options, c_p.nOptions);
+                p.dmx_offset = c_p.dmxOffset;
+                const auto raw_dmx = static_cast<uint32_t>(std::to_underlying(c_p.dmxType));
+                p.dmx = (raw_dmx <= std::to_underlying(dmx_type::dmx16_be))
+                    ? static_cast<dmx_type>(raw_dmx) : dmx_type::default_dmx;
+                p.flags = c_p.flags;
+                p.n_elements = c_p.nElements;
+                sc.parameters.push_back(std::move(p));
             }
-
-            for (uint32_t o = 0; o < c_p.nOptions; ++o) {
-                const char* opt = (c_p.options) ? c_p.options[o] : nullptr;
-                p.options.emplace_back(opt ? opt : "");
-            }
-
-            p.dmx_offset = c_p.dmxOffset;
-            p.dmx = (static_cast<uint32_t>(c_p.dmxType) <= 2)
-                ? static_cast<dmx_type>(c_p.dmxType) : dmx_type::default_dmx;
-            p.flags = c_p.flags;
-            p.n_elements = c_p.nElements;
-
-            sc.parameters.push_back(std::move(p));
         }
         result.scenes.push_back(std::move(sc));
     }
@@ -689,7 +697,9 @@ inline std::string schema_path(const std::filesystem::path& project_path) {
     if (dir.empty())
         dir = ".";
     std::string stem = project_path.stem().string();
-    std::transform(stem.begin(), stem.end(), stem.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::ranges::transform(stem, stem.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
     return dir + "/rs_" + stem + ".json";
 }
 
@@ -699,12 +709,9 @@ inline std::optional<schema> load_schema_file(const std::filesystem::path& json_
     if (!f)
         return std::nullopt;
 
-    nlohmann::json j;
-    try {
-        f >> j;
-    } catch (...) {
+    auto j = nlohmann::json::parse(f, nullptr, false);
+    if (j.is_discarded())
         return std::nullopt;
-    }
 
     try {
         return j.get<schema>();
@@ -719,66 +726,11 @@ inline bool save_schema_file(const std::filesystem::path& json_path, const schem
         std::ofstream out(json_path);
         if (!out)
             return false;
-        nlohmann::json j = s;
-        out << j.dump(2);
-        return true;
+        out << nlohmann::json(s).dump(2);
+        return static_cast<bool>(out);
     } catch (...) {
         return false;
     }
-}
-
-// =================================================================
-// Transform / Skeleton - JSON serialization (global scope: C types)
-// =================================================================
-
-inline void to_json(nlohmann::json& j, const Transform& t) {
-    j = {{"x",  t.x },
-         {"y",  t.y },
-         {"z",  t.z },
-         {"rx", t.rx},
-         {"ry", t.ry},
-         {"rz", t.rz},
-         {"rw", t.rw}};
-}
-
-inline void from_json(const nlohmann::json& j, Transform& t) {
-    t.x  = j.value("x", 0.0f);
-    t.y  = j.value("y", 0.0f);
-    t.z  = j.value("z", 0.0f);
-    t.rx = j.value("rx", 0.0f);
-    t.ry = j.value("ry", 0.0f);
-    t.rz = j.value("rz", 0.0f);
-    t.rw = j.value("rw", 1.0f);
-}
-
-inline void to_json(nlohmann::json& j, const SkeletonJointDesc& jd) {
-    j["id"] = jd.id;
-    j["parentId"] = jd.parentId;
-    nlohmann::json tj;
-    to_json(tj, jd.transform);
-    j["transform"] = std::move(tj);
-}
-
-inline void from_json(const nlohmann::json& j, SkeletonJointDesc& jd) {
-    jd.id = j.value("id", 0ull);
-    jd.parentId = j.value("parentId", 0ull);
-    jd.transform = {};
-    if (j.contains("transform"))
-        from_json(j["transform"], jd.transform);
-}
-
-inline void to_json(nlohmann::json& j, const SkeletonJointPose& jp) {
-    j["id"] = jp.id;
-    nlohmann::json tj;
-    to_json(tj, jp.transform);
-    j["transform"] = std::move(tj);
-}
-
-inline void from_json(const nlohmann::json& j, SkeletonJointPose& jp) {
-    jp.id = j.value("id", 0ull);
-    jp.transform = {};
-    if (j.contains("transform"))
-        from_json(j["transform"], jp.transform);
 }
 
 // ============================================================
@@ -800,54 +752,27 @@ struct skeleton_layout_data {
 inline void to_json(nlohmann::json& j, const skeleton_pose_data& sp) {
     j["layoutId"]       = sp.layout_id;
     j["layoutVersion"]  = sp.layout_version;
-    nlohmann::json tj;
-    to_json(tj, sp.root_transform);
-    j["rootTransform"] = std::move(tj);
-    auto arr = nlohmann::json::array();
-    for (const auto& jp : sp.joints) {
-        nlohmann::json jp_json;
-        to_json(jp_json, jp);
-        arr.push_back(std::move(jp_json));
-    }
-    j["joints"] = std::move(arr);
+    j["rootTransform"]  = sp.root_transform;
+    j["joints"]         = sp.joints;
 }
 
 inline void from_json(const nlohmann::json& j, skeleton_pose_data& sp) {
     sp.layout_id      = j.value("layoutId", 0ull);
     sp.layout_version = j.value("layoutVersion", 1u);
     sp.root_transform = {};
-    if (j.contains("rootTransform"))
-        from_json(j["rootTransform"], sp.root_transform);
-    sp.joints.clear();
-    if (j.contains("joints") && j["joints"].is_array())
-        for (const auto& jt : j["joints"]) {
-            SkeletonJointPose jp{};
-            from_json(jt, jp);
-            sp.joints.push_back(jp);
-        }
+    if (auto it = j.find("rootTransform"); it != j.end())
+        from_json(*it, sp.root_transform);
+    sp.joints = detail::read_json_array<SkeletonJointPose>(j, "joints");
 }
 
 inline void to_json(nlohmann::json& j, const skeleton_layout_data& sl) {
     j["version"] = sl.version;
-    auto arr = nlohmann::json::array();
-    for (const auto& jd : sl.joints) {
-        nlohmann::json jd_json;
-        to_json(jd_json, jd);
-        arr.push_back(std::move(jd_json));
-    }
-    j["joints"] = std::move(arr);
+    j["joints"]  = sl.joints;
 }
 
 inline void from_json(const nlohmann::json& j, skeleton_layout_data& sl) {
     sl.version = j.value("version", 1u);
-    sl.joints.clear();
-    if (j.contains("joints") && j["joints"].is_array()) {
-        for (const auto& jt : j["joints"]) {
-            SkeletonJointDesc jd{};
-            from_json(jt, jd);
-            sl.joints.push_back(jd);
-        }
-    }
+    sl.joints = detail::read_json_array<SkeletonJointDesc>(j, "joints");
 }
 
 // ============================================================
@@ -879,16 +804,14 @@ inline void to_json(nlohmann::json& j, const Request& r) {
     if (!r.text_values.empty())
         j["texts"]  = r.text_values;
     if (!r.image_refs.empty()) {
-        auto images = nlohmann::json::array();
-        for (const auto& im : r.image_refs) {
-            images.push_back({
+        j["images"] = detail::to_json_array(r.image_refs, [](const ImageFrameData& im) {
+            return nlohmann::json{
                 {"imageId", im.imageId},
                 {"width",   im.width},
                 {"height",  im.height},
-                {"format",  static_cast<uint32_t>(im.format)},
-            });
-        }
-        j["images"] = std::move(images);
+                {"format",  std::to_underlying(im.format)},
+            };
+        });
     }
     if (!r.joint_names.empty()) {
         j["jointNames"]     = r.joint_names;
@@ -904,49 +827,26 @@ inline void from_json(const nlohmann::json& j, Request& r) {
     r.flags       = j.value("flags",      0u);
     r.schema_hash = j.value("schemaHash", 0ull);
 
-    r.cameras.clear();
-    if (j.contains("cameras") && j["cameras"].is_array())
-        for (const auto& cj : j["cameras"])
-            r.cameras.push_back(cj.get<CameraData>());
-
-    r.param_values.clear();
-    if (j.contains("params") && j["params"].is_array())
-        for (const auto& v : j["params"])
-            r.param_values.push_back(v.get<float>());
-
-    r.text_values.clear();
-    if (j.contains("texts") && j["texts"].is_array())
-        for (const auto& t : j["texts"])
-            r.text_values.push_back(t.get<std::string>());
-
-    r.image_refs.clear();
-    if (j.contains("images") && j["images"].is_array()) {
-        for (const auto& im : j["images"]) {
+    r.cameras         = detail::read_json_array<CameraData>(j, "cameras");
+    r.param_values    = detail::read_json_array<float>(j, "params");
+    r.text_values     = detail::read_json_array<std::string>(j, "texts");
+    r.image_refs      = detail::read_json_array<ImageFrameData>(j, "images",
+        [](const nlohmann::json& im) {
             ImageFrameData ifd = {};
-            ifd.imageId = im.value("imageId", int64_t(0));
+            ifd.imageId = im.value("imageId", int64_t{0});
             ifd.width   = im.value("width",   0u);
             ifd.height  = im.value("height",  0u);
             ifd.format  = static_cast<RSPixelFormat>(im.value("format", 0u));
-            r.image_refs.push_back(ifd);
-        }
-    }
+            return ifd;
+        });
 
     r.skel_layout = skeleton_layout_data{};
     r.joint_names.clear();
-    if (j.contains("jointNames") && j["jointNames"].is_array()) {
-        for (const auto& n : j["jointNames"])
-            r.joint_names.push_back(n.get<std::string>());
+    if (auto it = j.find("jointNames"); it != j.end() && it->is_array()) {
+        r.joint_names = it->get<std::vector<std::string>>();
         r.skel_layout = j.value("skeletonLayout", skeleton_layout_data{});
     }
-
-    r.skel_poses.clear();
-    if (j.contains("skeletonPoses") && j["skeletonPoses"].is_array()) {
-        for (const auto& sp : j["skeletonPoses"]) {
-            skeleton_pose_data spd{};
-            from_json(sp, spd);
-            r.skel_poses.push_back(spd);
-        }
-    }
+    r.skel_poses = detail::read_json_array<skeleton_pose_data>(j, "skeletonPoses");
 }
 
 }  // namespace rs
