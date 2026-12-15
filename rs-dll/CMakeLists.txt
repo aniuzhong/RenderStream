@@ -1,4 +1,5 @@
-set(RS_SENDER_BACKEND "NDI" CACHE STRING "Sender backend: NDI, NOVANDI, or ST2110")
+set(RS_SENDER_BACKEND "NOVANDI" CACHE STRING "Sender backend: NDI, NOVANDI, or ST2110")
+set_property(CACHE RS_SENDER_BACKEND PROPERTY STRINGS NDI NOVANDI ST2110)
 
 # ---- common sources (shared by all backends) ----
 set(RS_COMMON_SOURCES
