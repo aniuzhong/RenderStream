@@ -7,11 +7,6 @@
 
 namespace rs {
 
-static int64_t NowMs() {
-    using namespace std::chrono;
-    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
-}
-
 NdiSender::~NdiSender() {
     rs::log::Info("[NdiSender] ~NdiSender destructor fired (started={} layers={})", started_ ? 1 : 0, layers_.size());
     Stop();
@@ -84,7 +79,7 @@ bool NdiSender::Start(const std::string& dc_node) {
             }
             return false;
         }
-        l.started_ms = NowMs();
+        l.started_at = std::chrono::steady_clock::now();
         rs::log::Info("[NdiSender] Start: '{}' {}x{} row_pitch={}", ndi_name, l.width, l.height, row_pitch_);
     }
 
@@ -105,13 +100,13 @@ bool NdiSender::Send(int layer_id, const uint8_t* data) {
     if (!l.instance)
         return false;
 
-    const int64_t now_ms = NowMs();
-    if (now_ms - l.last_conn_ms > kConnCheckIntervalMs) {
+    const auto now = std::chrono::steady_clock::now();
+    if (!l.last_conn_check || now - *l.last_conn_check > kConnCheckInterval) {
         l.conn_count = static_cast<int>(NDIlib_send_get_no_connections(l.instance, kConnCheckTimeoutMs));
-        l.last_conn_ms = now_ms;
+        l.last_conn_check = now;
     }
 
-    if (l.conn_count == 0 && now_ms - l.started_ms > kGracePeriodMs)
+    if (l.conn_count == 0 && now - l.started_at > kGracePeriod)
         return false;
 
     NDIlib_video_frame_v2_t fr{};

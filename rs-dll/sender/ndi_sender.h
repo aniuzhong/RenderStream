@@ -1,7 +1,9 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -28,9 +30,9 @@ public:
 private:
     void StopLocked();
 
-    static constexpr int        kConnCheckIntervalMs = 1000;
-    static constexpr int        kConnCheckTimeoutMs  = 10;
-    static constexpr int64_t    kGracePeriodMs       = 5000;
+    static constexpr std::chrono::seconds kConnCheckInterval{1};
+    static constexpr std::chrono::seconds kGracePeriod{5};
+    static constexpr uint32_t             kConnCheckTimeoutMs = 10;
 
     struct Layer {
         NDIlib_send_instance_t  instance        = nullptr;
@@ -38,8 +40,8 @@ private:
         int                     width           = 0;
         int                     height          = 0;
         int                     conn_count      = -1;
-        int64_t                 last_conn_ms    = 0;
-        int64_t                 started_ms      = 0;
+        std::optional<std::chrono::steady_clock::time_point> last_conn_check;
+        std::chrono::steady_clock::time_point                started_at{};
     };
 
     std::unordered_map<int, Layer>  layers_;
