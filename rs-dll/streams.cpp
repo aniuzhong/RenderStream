@@ -1,8 +1,10 @@
 #include "streams.h"
 
 #include <Windows.h>
+#include <wrl/wrappers/corewrappers.h>
 
-#include <cstring>
+#include <array>
+#include <string>
 
 #include <nlohmann/json.hpp>
 
@@ -17,24 +19,25 @@ const std::vector<stream_description>& Streams() {
 }
 
 bool LoadStreamsFromRemote() {
-    HANDLE pipe = CreateFileW(L"\\\\.\\pipe\\rs_streams",
-                              GENERIC_READ,
-                              0,
-                              nullptr,
-                              OPEN_EXISTING,
-                              0,
-                              nullptr);
-    if (pipe == INVALID_HANDLE_VALUE) {
-        rs::log::Error("[Streams] cannot open pipe (err={}) - is rs-agent running?", GetLastError());
-        return false;
-    }
-
     std::string json_str;
-    char buf[4096];
-    DWORD read = 0;
-    while (ReadFile(pipe, buf, sizeof(buf) - 1, &read, nullptr) && read > 0)
-        json_str.append(buf, read);
-    CloseHandle(pipe);
+    {
+        Microsoft::WRL::Wrappers::FileHandle pipe(CreateFileW(L"\\\\.\\pipe\\rs_streams",
+                                                              GENERIC_READ,
+                                                              0,
+                                                              nullptr,
+                                                              OPEN_EXISTING,
+                                                              0,
+                                                              nullptr));
+        if (!pipe.IsValid()) {
+            rs::log::Error("[Streams] cannot open pipe (err={}) - is rs-agent running?", GetLastError());
+            return false;
+        }
+
+        std::array<char, 4096> buf{};
+        DWORD read = 0;
+        while (ReadFile(pipe.Get(), buf.data(), static_cast<DWORD>(buf.size() - 1), &read, nullptr) && read > 0)
+            json_str.append(buf.data(), read);
+    }
 
     if (json_str.empty()) {
         rs::log::Error("[Streams] LoadStreamsFromRemote: empty response from pipe");

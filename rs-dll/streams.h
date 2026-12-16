@@ -7,7 +7,7 @@
 
 namespace rs {
 
-const std::vector<stream_description>&  Streams();
-bool                                    LoadStreamsFromRemote();
+const std::vector<stream_description>& Streams();
+bool LoadStreamsFromRemote();
 
 }  // namespace rs
