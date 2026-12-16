@@ -4,6 +4,7 @@
 #include <d3d11_1.h>
 #include <d3d12.h>
 #include <wrl/client.h>
+#include <wrl/wrappers/corewrappers.h>
 
 #include <cstdint>
 #include <vector>
@@ -13,6 +14,7 @@
 namespace rs {
 
 using Microsoft::WRL::ComPtr;
+using Microsoft::WRL::Wrappers::Event;
 
 enum class FrameFormat { kCPU, kD3D11 };
 
@@ -56,8 +58,8 @@ private:
     ComPtr<ID3D12CommandAllocator>    allocator_[2];
     ComPtr<ID3D12GraphicsCommandList> cmd_list_;
     ComPtr<ID3D12Fence>               fence_[2];
-    HANDLE                            fence_event_[2] = {};
-    UINT64                     fence_value_[2]  = {};
+    Event                             fence_event_[2];
+    UINT64                            fence_value_[2]  = {};
     UINT64                     buffer_size_     = 0;
     int                        command_index_   = 0;
     bool                       reset_command_   = true;

@@ -43,7 +43,7 @@ bool Converter::Initialize(ID3D12Device* device, ID3D12CommandQueue* queue) {
     for (int i = 0; i < 2; ++i) {
         device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(allocator_[i].GetAddressOf()));
         device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence_[i].GetAddressOf()));
-        fence_event_[i] = CreateEvent(nullptr, false, false, nullptr);
+        fence_event_[i].Attach(CreateEvent(nullptr, false, false, nullptr));
     }
     device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator_[0].Get(), nullptr, IID_PPV_ARGS(cmd_list_.GetAddressOf()));
 
@@ -64,10 +64,7 @@ void Converter::Shutdown() {
     ReleaseD3D11();
     rs::log::Info("[Converter] Shutdown: releasing fences/allocators/events...");
     for (int i = 0; i < 2; ++i) {
-        if (fence_event_[i]) {
-            CloseHandle(fence_event_[i]);
-            fence_event_[i] = nullptr;
-        }
+        fence_event_[i].Close();
         fence_[i].Reset();
         allocator_[i].Reset();
     }
@@ -390,8 +387,8 @@ bool Converter::Submit(const SenderFrame* frame, int layer_key, FrameFormat fmt)
 
                 const UINT64 expected = fence_value_[wait_idx];
                 const UINT64 before  = fence_[wait_idx]->GetCompletedValue();
-                fence_[wait_idx]->SetEventOnCompletion(expected, fence_event_[wait_idx]);
-                const DWORD wait_result = WaitForSingleObject(fence_event_[wait_idx], 5000);
+                fence_[wait_idx]->SetEventOnCompletion(expected, fence_event_[wait_idx].Get());
+                const DWORD wait_result = WaitForSingleObject(fence_event_[wait_idx].Get(), 5000);
 
                 QueryPerformanceCounter(&t1);
                 const double wait_ms = static_cast<double>(t1.QuadPart - t0.QuadPart) / freq.QuadPart * 1000.0;
@@ -453,8 +450,8 @@ std::vector<Output> Converter::Consume() {
 void Converter::ReleaseReadbackPool() {
     for (int i = 0; i < 2; ++i) {
         if (fence_[i].Get() && fence_[i]->GetCompletedValue() < fence_value_[i]) {
-            fence_[i]->SetEventOnCompletion(fence_value_[i], fence_event_[i]);
-            WaitForSingleObject(fence_event_[i], INFINITE);
+            fence_[i]->SetEventOnCompletion(fence_value_[i], fence_event_[i].Get());
+            WaitForSingleObject(fence_event_[i].Get(), INFINITE);
         }
     }
     for (int l = 0; l < kMaxLayers; ++l) {
