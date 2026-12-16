@@ -27,12 +27,11 @@
 
 #include "camera_rig.h"
 #include "IRenderStreamClient.h"
-#include "ndisplay-gen/model.h"
-#include "ndisplay-gen/serialize.h"
+#include "ndisplay.hpp"
 
 static constexpr int    kTickPort  = 9581;
 static constexpr double kFps       = 60.0;
-static constexpr int    kRunSecs   = 60;
+static constexpr int    kRunSecs   = 120;
 
 struct NodeConfig {
     const char* name;
@@ -42,11 +41,11 @@ struct NodeConfig {
 
 static const NodeConfig kNodes[] = {
     {"node0",
-     "D:/Epic Games/UE_5.7/Engine/Binaries/Win64/UnrealEditor.exe",
-     "D:/Unreal Projects/nDisplay_Demo_57/nDisplay_Demo.uproject"},
+     "D:/Epic Games/UE_5.9/Engine/Binaries/Win64/UnrealEditor.exe",
+     "D:/Unreal Projects/nDisplay_Demo_59/nDisplay_Demo.uproject"},
     {"node1",
-     "C:/Program Files/Epic Games/UE_5.7/Engine/Binaries/Win64/UnrealEditor.exe",
-     "C:/Users/hido/Documents/Unreal Projects/nDisplay_Demo_57/nDisplay_Demo.uproject"},
+     "C:/Users/hido/Epic Games/UE_5.9/Engine/Binaries/Win64/UnrealEditor.exe",
+     "D:/Unreal Projects/nDisplay_Demo_59/nDisplay_Demo.uproject"},
 };
 
 // ── Discovered node ────────────────────────────────────────────────────
@@ -208,19 +207,26 @@ static nlohmann::json GenerateNdisplayConfig(const DiscoveredNode* nodes, int co
     cfg.primary_node.port_cluster_events_json  = 27012;
     cfg.primary_node.port_cluster_events_binary = 27013;
 
-    cfg.network.connect_retries_amount      = "10";
+    cfg.network.connect_retries_amount      = "300";
     cfg.network.connect_retry_delay         = "1000";
-    cfg.network.game_start_barrier_timeout  = "10000";
-    cfg.network.frame_start_barrier_timeout = "10000";
-    cfg.network.frame_end_barrier_timeout   = "10000";
-    cfg.network.render_sync_barrier_timeout = "10000";
+    cfg.network.game_start_barrier_timeout  = "120000";
+    cfg.network.frame_start_barrier_timeout = "120000";
+    cfg.network.frame_end_barrier_timeout   = "120000";
+    cfg.network.render_sync_barrier_timeout = "120000";
     cfg.render_sync_policy = "None";
     cfg.input_sync_policy  = "None";
 
-    cfg.failover.emplace();
-    cfg.failover->policy = "DropSecondaryNodesOnly";
+    // Secondary-node failures are dropped without promoting anyone: enable failover
+    // but do not declare critical nodes or primary backups.
+    cfg.failover.enabled = true;
 
-    return ndisplay::ToJson(cfg);
+    for (const auto& error : ndisplay::Validate(cfg)) {
+        fprintf(stderr, "nDisplay config error: %s\n", error.c_str());
+    }
+
+    nlohmann::json result;
+    ndisplay::to_json(result, cfg);
+    return result;
 }
 
 // ── Streams JSON ───────────────────────────────────────────────────────

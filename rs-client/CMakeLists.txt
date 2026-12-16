@@ -4,12 +4,10 @@ if(MSVC)
     add_compile_options(/utf-8 /W3)
 endif()
 
-# ndisplay-gen static library
-add_library(ndisplay_gen STATIC
-    ndisplay-gen/serialize.cpp
-)
-target_include_directories(ndisplay_gen PUBLIC ndisplay-gen)
-target_link_libraries(ndisplay_gen PUBLIC nlohmann_json::nlohmann_json)
+# ndisplay header-only library
+add_library(ndisplay_gen INTERFACE)
+target_include_directories(ndisplay_gen INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(ndisplay_gen INTERFACE nlohmann_json::nlohmann_json)
 
 # rs_client shared library (DLL)
 add_library(rs_client SHARED

@@ -5,8 +5,24 @@
 // IRenderStreamClient interface via the DLL factory.
 //
 // Usage:
-//   single_4_viewports_example.exe [timeout_ms]
+//   single_4_viewports_example [timeout_ms] [options]
+//
+// Options:
+//   --ue-version 5.8          Use D:/Epic Games/UE_5.8 + nDisplay_Demo_58
+//   --engine <path>           Explicit UnrealEditor.exe path
+//   --project <path>          Explicit .uproject path
+//   --node <name>             nDisplay node name (default: node0)
+//   --map <path>              Override /Game/Maps/<scene> from schema
+//   --fps <n>                 Tick rate (default: 60)
+//   --timeout <ms>            Discovery timeout (default: 500)
+//   --dry-run                 Query node/schema, print launch body, don't launch
+//   --help                    Show this help
+//
+// Environment variables (CLI options override them):
+//   RS_UE_VERSION, RS_ENGINE_EXE, RS_PROJECT, RS_NODE_NAME,
+//   RS_MAP, RS_FPS, RS_TIMEOUT_MS
 
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 
@@ -24,18 +40,208 @@
 
 #include "camera_rig.h"
 #include "IRenderStreamClient.h"
-#include "ndisplay-gen/model.h"
-#include "ndisplay-gen/serialize.h"
+#include "ndisplay.hpp"
+
+// Image-test helpers depend on the optional image-transport implementation
+// (common/image_transport.h + client image API).  Keep the example buildable
+// when that experimental transport code is stashed, and enable the helpers
+// automatically once it is restored.
+#if defined(__has_include)
+#  if __has_include("image_transport.h")
+#    define RS_HAS_IMAGE_TRANSPORT 1
+#  endif
+#endif
+#ifndef RS_HAS_IMAGE_TRANSPORT
+#  define RS_HAS_IMAGE_TRANSPORT 0
+#endif
 
 static constexpr int    kTickPort = 9581;
-static constexpr double kFps      = 60.0;
+static constexpr double kDefaultFps = 60.0;
+static constexpr int    kDefaultTimeoutMs = 500;
 
-const char* kEngineExe =
-    // "C:/Program Files/Epic Games/UE_5.7/Engine/Binaries/Win64/UnrealEditor.exe";
+static const char* kDefaultEngineExe =
     "D:/Epic Games/UE_5.7/Engine/Binaries/Win64/UnrealEditor.exe";
-const char* kProjectPath =
+static const char* kDefaultProjectPath =
     "D:/Unreal Projects/nDisplay_Demo_57/nDisplay_Demo.uproject";
-const char* kNodeName = "node0";
+static const char* kDefaultNodeName = "node0";
+
+struct Options {
+    int         timeout_ms = kDefaultTimeoutMs;
+    double      fps        = kDefaultFps;
+    std::string engine_exe = kDefaultEngineExe;
+    std::string project_path = kDefaultProjectPath;
+    std::string node_name  = kDefaultNodeName;
+    std::string map_override;
+    std::string channel_override;
+    bool        dry_run    = false;
+    bool        image_test = false;
+    bool        image_animate = false;
+    bool        no_cameras = false;
+    bool        static_camera = false;
+};
+
+static const char* EnvOr(const char* name, const char* fallback) {
+    const char* value = std::getenv(name);
+    return (value && value[0]) ? value : fallback;
+}
+
+static bool StartsWith(const std::string& value, const char* prefix) {
+    return value.rfind(prefix, 0) == 0;
+}
+
+// Convert "5.8", "UE_5.8", "58" or "8" into the win11 install layout.
+static bool ApplyUeVersion(Options& opt, const std::string& raw, std::string& error) {
+    std::string version = raw;
+    if (StartsWith(version, "UE_"))
+        version = version.substr(3);
+
+    if (version.size() == 1 && std::isdigit(static_cast<unsigned char>(version[0])))
+        version = "5." + version;
+    else if (version.size() == 2 &&
+             std::isdigit(static_cast<unsigned char>(version[0])) &&
+             std::isdigit(static_cast<unsigned char>(version[1])))
+        version = version.substr(0, 1) + "." + version.substr(1);
+
+    // Strip patch component, e.g. 5.8.0 -> 5.8.
+    const auto first_dot = version.find('.');
+    if (first_dot == std::string::npos || first_dot + 1 >= version.size()) {
+        error = "invalid UE version '" + raw + "' (expected e.g. 5.8)";
+        return false;
+    }
+    const auto second_dot = version.find('.', first_dot + 1);
+    if (second_dot != std::string::npos)
+        version = version.substr(0, second_dot);
+
+    if (!StartsWith(version, "5.")) {
+        error = "only UE 5.x is supported, got '" + raw + "'";
+        return false;
+    }
+
+    const std::string minor = version.substr(2);
+    const std::string suffix = "5" + minor;  // 5.8 -> 58
+    opt.engine_exe =
+        "D:/Epic Games/UE_" + version + "/Engine/Binaries/Win64/UnrealEditor.exe";
+    opt.project_path =
+        "D:/Unreal Projects/nDisplay_Demo_" + suffix + "/nDisplay_Demo.uproject";
+    return true;
+}
+
+static void PrintUsage() {
+    fprintf(stderr,
+        "Usage: single_4_viewports_example [timeout_ms] [options]\n"
+        "  --ue-version <5.x>   Use D:/Epic Games/UE_5.x + nDisplay_Demo_5x\n"
+        "  --engine <path>      Explicit UnrealEditor.exe path\n"
+        "  --project <path>     Explicit .uproject path\n"
+        "  --node <name>        nDisplay node name (default: node0)\n"
+        "  --map <path>         Override /Game/Maps/<scene> from schema\n"
+        "  --fps <n>            Tick rate (default: 60)\n"
+        "  --timeout <ms>       Discovery timeout (default: 500)\n"
+        "  --dry-run            Query schema, print launch body, don't launch\n"
+        "  --help               Show this help\n"
+        "\n"
+        "Environment: RS_UE_VERSION, RS_ENGINE_EXE, RS_PROJECT,\n"
+        "             RS_NODE_NAME, RS_MAP, RS_FPS, RS_TIMEOUT_MS\n");
+}
+
+static bool ParseOptions(int argc, char** argv, Options& opt, bool& show_help,
+                         std::string& error) {
+    // Environment defaults.
+    if (const char* env = std::getenv("RS_UE_VERSION"); env && env[0]) {
+        if (!ApplyUeVersion(opt, env, error))
+            return false;
+    }
+    if (const char* env = std::getenv("RS_ENGINE_EXE"); env && env[0])
+        opt.engine_exe = env;
+    if (const char* env = std::getenv("RS_PROJECT"); env && env[0])
+        opt.project_path = env;
+    if (const char* env = std::getenv("RS_NODE_NAME"); env && env[0])
+        opt.node_name = env;
+    if (const char* env = std::getenv("RS_MAP"); env && env[0])
+        opt.map_override = env;
+    if (const char* env = std::getenv("RS_FPS"); env && env[0])
+        opt.fps = std::atof(env);
+    if (const char* env = std::getenv("RS_TIMEOUT_MS"); env && env[0])
+        opt.timeout_ms = std::atoi(env);
+
+    bool positional_seen = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        auto need_value = [&](const char* name) -> const char* {
+            if (i + 1 >= argc) {
+                error = std::string("missing value for ") + name;
+                return nullptr;
+            }
+            return argv[++i];
+        };
+
+        if (arg == "--help" || arg == "-h") {
+            show_help = true;
+            return true;
+        } else if (arg == "--ue-version") {
+            const char* value = need_value("--ue-version");
+            if (!value) return false;
+            if (!ApplyUeVersion(opt, value, error)) return false;
+        } else if (arg == "--engine") {
+            const char* value = need_value("--engine");
+            if (!value) return false;
+            opt.engine_exe = value;
+        } else if (arg == "--project") {
+            const char* value = need_value("--project");
+            if (!value) return false;
+            opt.project_path = value;
+        } else if (arg == "--node") {
+            const char* value = need_value("--node");
+            if (!value) return false;
+            opt.node_name = value;
+        } else if (arg == "--map") {
+            const char* value = need_value("--map");
+            if (!value) return false;
+            opt.map_override = value;
+        } else if (arg == "--fps") {
+            const char* value = need_value("--fps");
+            if (!value) return false;
+            opt.fps = std::atof(value);
+            if (opt.fps <= 0.0) {
+                error = "--fps must be > 0";
+                return false;
+            }
+        } else if (arg == "--timeout") {
+            const char* value = need_value("--timeout");
+            if (!value) return false;
+            opt.timeout_ms = std::atoi(value);
+            if (opt.timeout_ms < 0) {
+                error = "--timeout must be >= 0";
+                return false;
+            }
+        } else if (arg == "--dry-run") {
+            opt.dry_run = true;
+        } else if (arg == "--image-test") {
+            opt.image_test = true;
+        } else if (arg == "--image-animate") {
+            opt.image_test = true;
+            opt.image_animate = true;
+        } else if (arg == "--no-cameras") {
+            opt.no_cameras = true;
+        } else if (arg == "--static-camera") {
+            opt.static_camera = true;
+        } else if (arg == "--channel") {
+            const char* value = need_value("--channel");
+            if (!value) return false;
+            opt.channel_override = value;
+        } else if (!arg.empty() && arg[0] == '-') {
+            error = "unknown option '" + arg + "'";
+            return false;
+        } else if (!positional_seen) {
+            // Backwards-compatible first positional: timeout in ms.
+            opt.timeout_ms = std::atoi(arg.c_str());
+            positional_seen = true;
+        } else {
+            error = "unexpected positional argument '" + arg + "'";
+            return false;
+        }
+    }
+    return true;
+}
 
 // -- Viewport layout (2x2 grid) ----------------------------------------
 
@@ -101,7 +307,59 @@ static std::vector<CameraRig> BuildCameraRigs(const std::vector<Viewport>& vps) 
 
 // -- Callbacks ----------------------------------------------------------
 
-static void OnBuildParams(double t, float* values, uint32_t count, void*) {
+#if RS_HAS_IMAGE_TRANSPORT
+static IRenderStreamClient* g_anim_client = nullptr;
+static int g_anim_phase = -1;
+
+static void ApplyTestImagePhase(IRenderStreamClient* client, int phase) {
+    if (!client) return;
+    const uint32_t nimg = client->ImageParameterCount();
+    const uint32_t w = phase == 1 ? 512u : (phase == 2 ? 320u : 256u);
+    const uint32_t h = phase == 1 ? 320u : (phase == 2 ? 512u : 256u);
+    std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 4);
+    for (uint32_t i = 0; i < nimg; ++i) {
+        for (uint32_t y = 0; y < h; ++y) {
+            for (uint32_t x = 0; x < w; ++x) {
+                uint8_t* p = &pixels[(static_cast<size_t>(y) * w + x) * 4];
+                const bool right = x >= w / 2;
+                const bool bottom = y >= h / 2;
+                if (phase == 0) {
+                    if (!right && !bottom) { p[0] = 255; p[1] = 0; p[2] = 0; }
+                    else if (right && !bottom) { p[0] = 0; p[1] = 255; p[2] = 0; }
+                    else if (!right && bottom) { p[0] = 0; p[1] = 0; p[2] = 255; }
+                    else { p[0] = 255; p[1] = 255; p[2] = static_cast<uint8_t>((i * 23) & 0xff); }
+                } else if (phase == 1) {
+                    if (!right && !bottom) { p[0] = 0; p[1] = 255; p[2] = 255; }
+                    else if (right && !bottom) { p[0] = 255; p[1] = 0; p[2] = 255; }
+                    else if (!right && bottom) { p[0] = 255; p[1] = 255; p[2] = 255; }
+                    else { p[0] = 255; p[1] = 128; p[2] = 0; }
+                } else {
+                    if (!right && !bottom) { p[0] = 255; p[1] = 0; p[2] = 255; }
+                    else if (right && !bottom) { p[0] = 0; p[1] = 255; p[2] = 0; }
+                    else if (!right && bottom) { p[0] = 255; p[1] = 255; p[2] = 0; }
+                    else { p[0] = 0; p[1] = 0; p[2] = 0; }
+                }
+                p[3] = 255;
+            }
+        }
+        client->SetImageByIndex(i, w, h, RS_FMT_RGBA8, pixels.data(), static_cast<uint32_t>(pixels.size()));
+    }
+}
+#endif  // RS_HAS_IMAGE_TRANSPORT
+
+static void OnBuildParams(double t, float* values, uint32_t count, void* ctx) {
+    (void)ctx;
+#if RS_HAS_IMAGE_TRANSPORT
+    if (g_anim_client && g_anim_phase >= 0) {
+        int phase = t < 10.0 ? 0 : (t < 20.0 ? 1 : 2);
+        if (phase != g_anim_phase) {
+            g_anim_phase = phase;
+            fprintf(stderr, "  [image-test] switching to phase %d (size %s)\n",
+                    phase, phase == 1 ? "512x320" : (phase == 2 ? "320x512" : "256x256"));
+            ApplyTestImagePhase(g_anim_client, phase);
+        }
+    }
+#endif
     if (count >= 5) {
         values[0] = 0.5f + 0.5f * (float)std::sin(t * 1.5);
         values[1] = 0.3f + 0.3f * (float)std::sin(t * 2.0 + 1.0);
@@ -197,13 +455,14 @@ static int WindowH(const std::vector<Viewport>& vps) {
     return h;
 }
 
-static nlohmann::json GenerateNdisplayConfig(const std::vector<Viewport>& vps) {
+static nlohmann::json GenerateNdisplayConfig(const std::vector<Viewport>& vps,
+                                             const std::string& node_name) {
     ndisplay::Configuration cfg;
     cfg.description = "rs-client external-tick session";
     cfg.override_viewports_from_external_config = true;
 
     ndisplay::Node node;
-    node.name = kNodeName;
+    node.name = node_name;
     node.host = "127.0.0.1";
     node.window = {0, 0, WindowW(vps), WindowH(vps)};
 
@@ -220,7 +479,7 @@ static nlohmann::json GenerateNdisplayConfig(const std::vector<Viewport>& vps) {
     node.postprocess["rs"] = {"renderstream_capture", {}};
     cfg.nodes.push_back(node);
 
-    cfg.primary_node.id = kNodeName;
+    cfg.primary_node.id = node_name;
     cfg.primary_node.port_cluster_sync        = 27010;
     cfg.primary_node.port_cluster_events_json  = 27012;
     cfg.primary_node.port_cluster_events_binary = 27013;
@@ -234,24 +493,49 @@ static nlohmann::json GenerateNdisplayConfig(const std::vector<Viewport>& vps) {
     cfg.render_sync_policy = "None";
     cfg.input_sync_policy  = "None";
 
-    return ndisplay::ToJson(cfg);
+    for (const auto& error : ndisplay::Validate(cfg)) {
+        fprintf(stderr, "nDisplay config error: %s\n", error.c_str());
+    }
+
+    nlohmann::json result;
+    ndisplay::to_json(result, cfg);
+    return result;
 }
 
 // -- Main ---------------------------------------------------------------
 
 int main(int argc, char* argv[]) {
-    int timeout_ms = (argc > 1) ? atoi(argv[1]) : 500;
+    Options opt;
+    bool show_help = false;
+    std::string parse_error;
+    if (!ParseOptions(argc, argv, opt, show_help, parse_error)) {
+        fprintf(stderr, "Argument error: %s\n\n", parse_error.c_str());
+        PrintUsage();
+        return 2;
+    }
+    if (show_help) {
+        PrintUsage();
+        return 0;
+    }
 
     fprintf(stderr, "=== nDisplay Launcher (external tick) ===\n");
-    fprintf(stderr, "  tick port: %d  fps: %.0f\n\n", kTickPort, kFps);
+    fprintf(stderr, "  tick port: %d  fps: %.1f\n", kTickPort, opt.fps);
+    fprintf(stderr, "  engine:  %s\n", opt.engine_exe.c_str());
+    fprintf(stderr, "  project: %s\n", opt.project_path.c_str());
+    fprintf(stderr, "  node:    %s\n", opt.node_name.c_str());
+    if (!opt.map_override.empty())
+        fprintf(stderr, "  map:     %s\n", opt.map_override.c_str());
+    if (opt.dry_run)
+        fprintf(stderr, "  mode:    dry-run (no UE launch)\n");
+    fprintf(stderr, "\n");
 
     auto* client = CreateRenderStreamClient();
 
     // 1. Discover nodes
-    fprintf(stderr, "Discovering nodes (timeout=%dms)...\n", timeout_ms);
+    fprintf(stderr, "Discovering nodes (timeout=%dms)...\n", opt.timeout_ms);
     struct NodeInfo { std::string name, ip; int port; };
     std::vector<NodeInfo> nodes;
-    int node_count = client->Discover(timeout_ms,
+    int node_count = client->Discover(opt.timeout_ms,
         [](const char* name, const char* ip, int port, void* ctx) -> int {
             static_cast<std::vector<NodeInfo>*>(ctx)->push_back({name, ip, port});
             return 0;
@@ -287,14 +571,20 @@ int main(int argc, char* argv[]) {
             fprintf(stderr, "  [ERROR] failed to get node info\n");
             continue;
         }
-        auto vps = BuildViewports(screen_w, screen_h);
+        std::vector<Viewport> vps;
+        if (!opt.channel_override.empty()) {
+            fprintf(stderr, "  single viewport %dx%d channel '%s'\n", screen_w, screen_h, opt.channel_override.c_str());
+            vps.push_back({"layer0", opt.channel_override, 0, 0, screen_w, screen_h});
+        } else {
+            vps = BuildViewports(screen_w, screen_h);
+        }
 
         // 3. Query schema + build defaults
         nlohmann::json schema_channels, schema_scenes;
         bool schema_ok = false;
         struct Ctx { nlohmann::json* ch; nlohmann::json* sc; bool* ok; };
         Ctx ctx{&schema_channels, &schema_scenes, &schema_ok};
-        client->LoadSchema(host, port, kProjectPath,
+        client->LoadSchema(host, port, opt.project_path.c_str(),
             [](const char* json, void* p) {
                 auto* c = static_cast<Ctx*>(p);
                 auto schema = nlohmann::json::parse(json);
@@ -302,7 +592,11 @@ int main(int argc, char* argv[]) {
                 *c->sc = schema.value("scenes",   nlohmann::json::array());
                 *c->ok = true;
             }, &ctx);
-        if (!schema_ok) continue;
+        if (!schema_ok) {
+            fprintf(stderr, "  [ERROR] schema not found for %s\n",
+                    opt.project_path.c_str());
+            continue;
+        }
 
         // 4. Validate channels (non-fatal warning)
         for (const auto& vp : vps) {
@@ -325,19 +619,28 @@ int main(int argc, char* argv[]) {
             });
         }
 
-        auto ndisplay_json = GenerateNdisplayConfig(vps);
+        auto ndisplay_json = GenerateNdisplayConfig(vps, opt.node_name);
 
         std::string scene_name = "Main";
         if (!schema_scenes.empty())
             scene_name = schema_scenes[0].value("name", "Main");
 
+        const std::string map_path =
+            opt.map_override.empty() ? ("/Game/Maps/" + scene_name) : opt.map_override;
+
         nlohmann::json launch_body;
-        launch_body["engine_exe"] = kEngineExe;
-        launch_body["project"]    = kProjectPath;
-        launch_body["map"]        = "/Game/Maps/" + scene_name;
-        launch_body["node_name"]  = kNodeName;
+        launch_body["engine_exe"] = opt.engine_exe;
+        launch_body["project"]    = opt.project_path;
+        launch_body["map"]        = map_path;
+        launch_body["node_name"]  = opt.node_name;
         launch_body["ndisplay"]   = ndisplay_json;
         launch_body["streams"]    = streams;
+
+        if (opt.dry_run) {
+            fprintf(stderr, "  [dry-run] launch body:\n%s\n",
+                    launch_body.dump(2).c_str());
+            continue;
+        }
 
         fprintf(stderr, "  Launching UE...\n"); fflush(stderr);
         int pid = client->LaunchUnrealEditor(host, port, launch_body.dump().c_str());
@@ -350,7 +653,18 @@ int main(int argc, char* argv[]) {
 
         // 6. Build camera rigs
         fprintf(stderr, "  Building camera rigs...\n"); fflush(stderr);
-        auto rigs = BuildCameraRigs(vps);
+        std::vector<CameraRig> rigs;
+        if (!opt.no_cameras) {
+            if (opt.static_camera && !opt.channel_override.empty()) {
+                CameraRig rig;
+                rig.SetLoop(true);
+                rig.SetSensorSize(vps[0].w, vps[0].h);
+                rig.AddSample(0.0, 0.0, 1.0, -4.0, -10.0, 0.0, 0.0, 54.4);
+                rigs.push_back(rig);
+            } else {
+                rigs = BuildCameraRigs(vps);
+            }
+        }
 
         // 7. Frame data
         uint64_t scene_hash = client->SchemaHash();
@@ -361,9 +675,21 @@ int main(int argc, char* argv[]) {
         client->SetCameras(nullptr, static_cast<uint32_t>(rigs.size()));
         // CameraRig evaluation is done in on_build_cameras callback below
         client->SetSchemaHash(scene_hash);
+        if (opt.image_test) {
+#if RS_HAS_IMAGE_TRANSPORT
+            const uint32_t nimg = client->ImageParameterCount();
+            fprintf(stderr, "  image params: %u\n", nimg);
+            g_anim_phase = 0;
+            ApplyTestImagePhase(client, 0);
+            if (opt.image_animate) g_anim_client = client;
+#else
+            fprintf(stderr, "  [WARN] image transport code is stashed; --image-test disabled\n");
+#endif
+            fflush(stderr);
+        }
         const char* text_init[] = {""};
         client->SetTexts(text_init, 1);
-        client->SetFps(kFps);
+        client->SetFps(opt.fps);
 
         // Simple 6-joint skeleton
         {
