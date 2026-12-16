@@ -1,7 +1,6 @@
 #include "ndi_sender.h"
 
 #include <chrono>
-#include <cstdio>
 
 #include "../logging.h"
 #include "../streams.h"
@@ -68,13 +67,9 @@ bool NdiSender::Start(const std::string& dc_node) {
     row_pitch_ = (static_cast<uint32_t>(max_w * 4) + 255) & ~255u;
 
     for (auto& [layer_id, l] : layers_) {
-        char ndi_name[256];
-        if (!dc_node_.empty())
-            snprintf(ndi_name, sizeof(ndi_name), "%s_%s", dc_node_.c_str(), l.channel.c_str());
-        else
-            snprintf(ndi_name, sizeof(ndi_name), "%s", l.channel.c_str());
+        const std::string ndi_name = rs::ndi::MakeSenderName(dc_node_, l.channel);
 
-        NDIlib_send_create_t desc = {ndi_name, nullptr};
+        NDIlib_send_create_t desc = {ndi_name.c_str(), nullptr};
         l.instance = NDIlib_send_create(&desc);
         if (!l.instance) {
             rs::log::Error("[NdiSender] Start: NDIlib_send_create failed for '{}'", ndi_name);

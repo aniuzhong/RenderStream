@@ -176,18 +176,14 @@ bool NovaNdiSender::Start(const std::string& dc_node) {
     row_pitch_ = (static_cast<uint32_t>(max_w * 4) + 255) & ~255u;
 
     for (auto& [layer_id, l] : layers_) {
-        char ndi_name[256];
-        if (!dc_node_.empty())
-            snprintf(ndi_name, sizeof(ndi_name), "%s_%s", dc_node_.c_str(), l.channel.c_str());
-        else
-            snprintf(ndi_name, sizeof(ndi_name), "%s", l.channel.c_str());
+        const std::string ndi_name = rs::ndi::MakeSenderName(dc_node_, l.channel);
 
         // GPU path (HX) preferred when D3D11 is available.
         // GPU context is created FIRST to avoid NDI name conflict (NDI rejects duplicate sender names).
         // Uses the SAME D3D11 device as Converter so shared textures are compatible.
         if (d3d11) {
             l.gpu_context = pfn_create_(d3d11, kDeviceTypeD3D11,
-                                        reinterpret_cast<const uint8_t*>(ndi_name),
+                                        reinterpret_cast<const uint8_t*>(ndi_name.c_str()),
                                         kVideoModeHX, 60.0f,
                                         kAudioModeNone, nullptr, 0);
             if (l.gpu_context) {
@@ -201,7 +197,7 @@ bool NovaNdiSender::Start(const std::string& dc_node) {
 
         // CPU context (BGRA) - fallback when GPU unavailable or failed
         l.context = pfn_create_(nullptr, kDeviceTypeNone,
-                                reinterpret_cast<const uint8_t*>(ndi_name),
+                                reinterpret_cast<const uint8_t*>(ndi_name.c_str()),
                                 kVideoModeBGRA, 60.0f,
                                 kAudioModeNone, nullptr, 0);
         if (!l.context) {

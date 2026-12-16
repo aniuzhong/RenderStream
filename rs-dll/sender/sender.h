@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <format>
 #include <string>
+#include <string_view>
 
 #include "renderstream.h"
 
@@ -22,5 +24,16 @@ public:
     virtual bool WantsGpuTextures() const { return false; }
     virtual bool SendTexture(void* d3d11_tex, int layer_id) { (void)d3d11_tex; (void)layer_id; return false; }
 };
+
+namespace ndi {
+
+[[nodiscard]] inline std::string MakeSenderName(std::string_view dc_node,
+                                               std::string_view channel) {
+    if (dc_node.empty())
+        return std::string(channel);
+    return std::format("{}_{}", dc_node, channel);
+}
+
+}  // namespace ndi
 
 }  // namespace rs
