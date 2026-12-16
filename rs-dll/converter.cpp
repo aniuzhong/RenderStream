@@ -32,27 +32,27 @@ bool Converter::Initialize(ID3D12Device* device, ID3D12CommandQueue* queue) {
     device_ = device;
     queue_  = queue;
 
-    ID3D12DebugDevice* debug_dev = nullptr;
-    if (SUCCEEDED(device_->QueryInterface(IID_PPV_ARGS(&debug_dev)))) {
+    ComPtr<ID3D12DebugDevice> debug_dev;
+    if (SUCCEEDED(device_->QueryInterface(IID_PPV_ARGS(debug_dev.GetAddressOf())))) {
         rs::log::Info("[Converter] D3D12 debug layer active - GPU errors will be reported");
-        debug_dev->Release();
     } else {
         rs::log::Info("[Converter] D3D12 debug layer not active (pass -d3ddebug to UE for GPU diagnostics)");
     }
+    debug_dev.Reset();
 
     for (int i = 0; i < 2; ++i) {
-        device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator_[i]));
-        device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_[i]));
+        device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(allocator_[i].GetAddressOf()));
+        device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence_[i].GetAddressOf()));
         fence_event_[i] = CreateEvent(nullptr, false, false, nullptr);
     }
-    device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator_[0], nullptr, IID_PPV_ARGS(&cmd_list_));
+    device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator_[0].Get(), nullptr, IID_PPV_ARGS(cmd_list_.GetAddressOf()));
 
     InitD3D11();
     return true;
 }
 
 void Converter::Shutdown() {
-    if (!device_ && !queue_ && !cmd_list_) {
+    if (!device_ && !queue_ && !cmd_list_.Get()) {
         rs::log::Info("[Converter] Shutdown: already shut down - skipping");
         return;
     }
@@ -68,19 +68,10 @@ void Converter::Shutdown() {
             CloseHandle(fence_event_[i]);
             fence_event_[i] = nullptr;
         }
-        if (fence_[i]) {
-            fence_[i]->Release();
-            fence_[i] = nullptr;
-        }
-        if (allocator_[i]) {
-            allocator_[i]->Release();
-            allocator_[i] = nullptr;
-        }
+        fence_[i].Reset();
+        allocator_[i].Reset();
     }
-    if (cmd_list_) {
-        cmd_list_->Release();
-        cmd_list_ = nullptr;
-    }
+    cmd_list_.Reset();
     device_ = nullptr;
     queue_  = nullptr;
     for (auto& pack : data_pack_)
@@ -102,30 +93,30 @@ bool Converter::InitD3D11() {
 
     LUID luid = device_->GetAdapterLuid();
 
-    IDXGIFactory4* factory = nullptr;
-    HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
-    if (FAILED(hr) || !factory) {
+    ComPtr<IDXGIFactory4> factory;
+    HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()));
+    if (FAILED(hr) || !factory.Get()) {
         rs::log::Info("[Converter] InitD3D11: CreateDXGIFactory1 failed (hr=0x{:X}) - GPU sender unavailable",
                       static_cast<unsigned long>(hr));
         return false;
     }
 
-    IDXGIAdapter* adapter = nullptr;
-    hr = factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter));
-    factory->Release();
-    if (FAILED(hr) || !adapter) {
+    ComPtr<IDXGIAdapter> adapter;
+    hr = factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(adapter.GetAddressOf()));
+    factory.Reset();
+    if (FAILED(hr) || !adapter.Get()) {
         rs::log::Info("[Converter] InitD3D11: EnumAdapterByLuid failed (hr=0x{:X}) - GPU sender unavailable",
                       static_cast<unsigned long>(hr));
         return false;
     }
 
     const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
-    hr = D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0,
+    hr = D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0,
                            levels, _countof(levels), D3D11_SDK_VERSION,
-                           &d3d11_dev_, nullptr, &d3d11_ctx_);
-    adapter->Release();
+                           d3d11_dev_.GetAddressOf(), nullptr, d3d11_ctx_.GetAddressOf());
+    adapter.Reset();
 
-    if (FAILED(hr) || !d3d11_dev_) {
+    if (FAILED(hr) || !d3d11_dev_.Get()) {
         rs::log::Info("[Converter] InitD3D11: D3D11CreateDevice failed (hr=0x{:X}) - GPU sender unavailable",
                       static_cast<unsigned long>(hr));
         return false;
@@ -136,18 +127,12 @@ bool Converter::InitD3D11() {
 }
 
 void Converter::ReleaseD3D11() {
-    if (d3d11_ctx_) {
-        d3d11_ctx_->Release();
-        d3d11_ctx_ = nullptr;
-    }
-    if (d3d11_dev_) {
-        d3d11_dev_->Release();
-        d3d11_dev_ = nullptr;
-    }
+    d3d11_ctx_.Reset();
+    d3d11_dev_.Reset();
 }
 
 bool Converter::EnsureSharedPool(int width, int height) {
-    if (!d3d11_dev_ || !device_)
+    if (!d3d11_dev_.Get() || !device_)
         return false;
 
     if (shared_ready_ && shared_w_ >= static_cast<UINT>(width) && shared_h_ >= static_cast<UINT>(height))
@@ -188,48 +173,48 @@ bool Converter::EnsureSharedPool(int width, int height) {
 
     for (int l = 0; l < n_l; ++l) {
         for (int b = 0; b < 2; ++b) {
-            ID3D11Texture2D* d3d11Tex = nullptr;
-            HRESULT hr = d3d11_dev_->CreateTexture2D(&d3d11Desc, nullptr, &d3d11Tex);
-            if (FAILED(hr) || !d3d11Tex) {
+            ComPtr<ID3D11Texture2D> d3d11Tex;
+            HRESULT hr = d3d11_dev_->CreateTexture2D(&d3d11Desc, nullptr, d3d11Tex.GetAddressOf());
+            if (FAILED(hr) || !d3d11Tex.Get()) {
                 rs::log::Error("[Converter] EnsureSharedPool: D3D11 CreateTexture2D failed (hr=0x{:X})",
                                static_cast<unsigned long>(hr));
                 ReleaseSharedPool();
                 return false;
             }
 
-            IDXGIResource* dxgiRes = nullptr;
-            hr = d3d11Tex->QueryInterface(IID_PPV_ARGS(&dxgiRes));
-            if (FAILED(hr) || !dxgiRes) {
+            ComPtr<IDXGIResource> dxgiRes;
+            hr = d3d11Tex->QueryInterface(IID_PPV_ARGS(dxgiRes.GetAddressOf()));
+            if (FAILED(hr) || !dxgiRes.Get()) {
                 rs::log::Error("[Converter] EnsureSharedPool: QueryInterface IDXGIResource failed (hr=0x{:X})",
                                static_cast<unsigned long>(hr));
-                d3d11Tex->Release();
+                d3d11Tex.Reset();
                 ReleaseSharedPool();
                 return false;
             }
 
             HANDLE hShared = nullptr;
             hr = dxgiRes->GetSharedHandle(&hShared);
-            dxgiRes->Release();
+            dxgiRes.Reset();
             if (FAILED(hr) || !hShared) {
                 rs::log::Error("[Converter] EnsureSharedPool: GetSharedHandle failed (hr=0x{:X})",
                                static_cast<unsigned long>(hr));
-                d3d11Tex->Release();
+                d3d11Tex.Reset();
                 ReleaseSharedPool();
                 return false;
             }
 
-            ID3D12Resource* d3d12Tex = nullptr;
-            hr = device_->OpenSharedHandle(hShared, IID_PPV_ARGS(&d3d12Tex));
-            if (FAILED(hr) || !d3d12Tex) {
+            ComPtr<ID3D12Resource> d3d12Tex;
+            hr = device_->OpenSharedHandle(hShared, IID_PPV_ARGS(d3d12Tex.GetAddressOf()));
+            if (FAILED(hr) || !d3d12Tex.Get()) {
                 rs::log::Error("[Converter] EnsureSharedPool: D3D12 OpenSharedHandle failed (hr=0x{:X})",
                                static_cast<unsigned long>(hr));
-                d3d11Tex->Release();
+                d3d11Tex.Reset();
                 ReleaseSharedPool();
                 return false;
             }
 
-            shared_[l][b].d3d12_tex = d3d12Tex;
-            shared_[l][b].d3d11_tex = d3d11Tex;
+            shared_[l][b].d3d12_tex = std::move(d3d12Tex);
+            shared_[l][b].d3d11_tex = std::move(d3d11Tex);
         }
         shared_bank_[l] = 0;
     }
@@ -245,14 +230,8 @@ void Converter::ReleaseSharedPool() {
     for (int l = 0; l < kMaxLayers; ++l) {
         shared_bank_[l] = 0;
         for (int b = 0; b < 2; ++b) {
-            if (shared_[l][b].d3d11_tex) {
-                shared_[l][b].d3d11_tex->Release();
-                shared_[l][b].d3d11_tex = nullptr;
-            }
-            if (shared_[l][b].d3d12_tex) {
-                shared_[l][b].d3d12_tex->Release();
-                shared_[l][b].d3d12_tex = nullptr;
-            }
+            shared_[l][b].d3d11_tex.Reset();
+            shared_[l][b].d3d12_tex.Reset();
         }
     }
     shared_ready_ = false;
@@ -293,7 +272,7 @@ bool Converter::Submit(const SenderFrame* frame, int layer_key, FrameFormat fmt)
 
     if (reset_command_) {
         allocator_[command_index_]->Reset();
-        cmd_list_->Reset(allocator_[command_index_], nullptr);
+        cmd_list_->Reset(allocator_[command_index_].Get(), nullptr);
         reset_command_ = false;
     }
 
@@ -313,13 +292,13 @@ bool Converter::Submit(const SenderFrame* frame, int layer_key, FrameFormat fmt)
 
     if (fmt == FrameFormat::kD3D11) {
         // GPU path: copy source -> shared D3D12 texture
-        if (!d3d11_dev_)
+        if (!d3d11_dev_.Get())
             return false;
         if (!EnsureSharedPool(static_cast<int>(clip_w), static_cast<int>(clip_h)))
             return false;
 
         const int bank = shared_bank_[layer_key];
-        ID3D12Resource* dst = shared_[layer_key][bank].d3d12_tex;
+        ID3D12Resource* dst = shared_[layer_key][bank].d3d12_tex.Get();
         assert(dst);
 
         D3D12_TEXTURE_COPY_LOCATION src_loc = {};
@@ -336,7 +315,7 @@ bool Converter::Submit(const SenderFrame* frame, int layer_key, FrameFormat fmt)
 
         Output out;
         out.layer_id  = layer_key;
-        out.d3d11_tex = shared_[layer_key][bank].d3d11_tex;
+        out.d3d11_tex = shared_[layer_key][bank].d3d11_tex.Get();
         shared_bank_[layer_key] ^= 1;
         block_size_ = clip_w * clip_h * 4;
 
@@ -358,7 +337,7 @@ bool Converter::Submit(const SenderFrame* frame, int layer_key, FrameFormat fmt)
             return false;
 
         const int bank = rb_next_bank_[layer_key];
-        ID3D12Resource* rb_buf = rb_res_[layer_key][bank];
+        ID3D12Resource* rb_buf = rb_res_[layer_key][bank].Get();
         assert(rb_buf && "readback buffer resource must exist");
         if (!rb_buf)
             return false;
@@ -389,10 +368,10 @@ bool Converter::Submit(const SenderFrame* frame, int layer_key, FrameFormat fmt)
 
     if (image_index_ == (static_cast<int>(streams.size()) - 1)) {
         cmd_list_->Close();
-        ID3D12CommandList* lists[] = { cmd_list_ };
+        ID3D12CommandList* lists[] = { cmd_list_.Get() };
         queue_->ExecuteCommandLists(1, lists);
         ++fence_value_[command_index_];
-        queue_->Signal(fence_[command_index_], fence_value_[command_index_]);
+        queue_->Signal(fence_[command_index_].Get(), fence_value_[command_index_]);
         reset_command_ = true;
 
         int other = (data_pack_index_ + 1) % 2;
@@ -473,7 +452,7 @@ std::vector<Output> Converter::Consume() {
 
 void Converter::ReleaseReadbackPool() {
     for (int i = 0; i < 2; ++i) {
-        if (fence_[i] && fence_[i]->GetCompletedValue() < fence_value_[i]) {
+        if (fence_[i].Get() && fence_[i]->GetCompletedValue() < fence_value_[i]) {
             fence_[i]->SetEventOnCompletion(fence_value_[i], fence_event_[i]);
             WaitForSingleObject(fence_event_[i], INFINITE);
         }
@@ -481,10 +460,9 @@ void Converter::ReleaseReadbackPool() {
     for (int l = 0; l < kMaxLayers; ++l) {
         rb_next_bank_[l] = 0;
         for (int b = 0; b < 2; ++b) {
-            if (rb_res_[l][b]) {
+            if (rb_res_[l][b].Get()) {
                 rb_res_[l][b]->Unmap(0, nullptr);
-                rb_res_[l][b]->Release();
-                rb_res_[l][b] = nullptr;
+                rb_res_[l][b].Reset();
             }
             rb_cpu_[l][b] = nullptr;
         }
@@ -545,11 +523,11 @@ bool Converter::EnsureReadbackPool(int frame_w, int frame_h, UINT req_row_pitch,
             D3D12_HEAP_PROPERTIES heap = {};
             heap.Type = D3D12_HEAP_TYPE_READBACK;
 
-            ID3D12Resource* res = nullptr;
+            ComPtr<ID3D12Resource> res;
             HRESULT hr = device_->CreateCommittedResource(
                 &heap, D3D12_HEAP_FLAG_NONE, &buf_desc,
-                D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&res));
-            if (FAILED(hr) || !res) {
+                D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(res.GetAddressOf()));
+            if (FAILED(hr) || !res.Get()) {
                 assert(!"CreateCommittedResource for readback buffer must succeed");
                 ReleaseReadbackPool();
                 return false;
@@ -559,7 +537,7 @@ bool Converter::EnsureReadbackPool(int frame_w, int frame_h, UINT req_row_pitch,
             hr = res->Map(0, nullptr, &mapped);
             if (FAILED(hr) || !mapped) {
                 assert(!"Map of readback buffer must succeed");
-                res->Release();
+                res.Reset();
                 ReleaseReadbackPool();
                 return false;
             }
@@ -567,7 +545,7 @@ bool Converter::EnsureReadbackPool(int frame_w, int frame_h, UINT req_row_pitch,
             const size_t canary_offset = static_cast<size_t>(total_bytes) - sizeof(uint32_t);
             *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(mapped) + canary_offset) = 0xDEADBEEF;
 
-            rb_res_[l][b] = res;
+            rb_res_[l][b] = std::move(res);
             rb_cpu_[l][b] = static_cast<uint8_t*>(mapped);
         }
         rb_next_bank_[l] = 0;

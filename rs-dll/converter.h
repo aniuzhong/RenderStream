@@ -3,6 +3,7 @@
 #include <d3d11.h>
 #include <d3d11_1.h>
 #include <d3d12.h>
+#include <wrl/client.h>
 
 #include <cstdint>
 #include <vector>
@@ -10,6 +11,8 @@
 #include "renderstream.h"
 
 namespace rs {
+
+using Microsoft::WRL::ComPtr;
 
 enum class FrameFormat { kCPU, kD3D11 };
 
@@ -29,7 +32,7 @@ public:
     bool Submit(const SenderFrame* frame, int layer_key, FrameFormat fmt = FrameFormat::kCPU);
     std::vector<Output> Consume();
     UINT block_size() const { return block_size_; }
-    ID3D11Device* GetD3D11Device() const { return d3d11_dev_; }
+    ID3D11Device* GetD3D11Device() const { return d3d11_dev_.Get(); }
 
 private:
     static UINT Align(UINT pitch, UINT alignment) {
@@ -46,12 +49,14 @@ private:
     bool EnsureSharedPool(int width, int height);
     void ReleaseSharedPool();
 
+    // Borrowed from UE; not owned by Converter.
     ID3D12Device*              device_          = nullptr;
     ID3D12CommandQueue*        queue_           = nullptr;
-    ID3D12CommandAllocator*    allocator_[2]    = {};
-    ID3D12GraphicsCommandList* cmd_list_        = nullptr;
-    ID3D12Fence*               fence_[2]        = {};
-    HANDLE                     fence_event_[2]  = {};
+
+    ComPtr<ID3D12CommandAllocator>    allocator_[2];
+    ComPtr<ID3D12GraphicsCommandList> cmd_list_;
+    ComPtr<ID3D12Fence>               fence_[2];
+    HANDLE                            fence_event_[2] = {};
     UINT64                     fence_value_[2]  = {};
     UINT64                     buffer_size_     = 0;
     int                        command_index_   = 0;
@@ -60,8 +65,8 @@ private:
 
     // CPU readback pool
     static constexpr int kMaxLayers = 8;
-    ID3D12Resource*  rb_res_[kMaxLayers][2]    = {};
-    uint8_t*         rb_cpu_[kMaxLayers][2]    = {};
+    ComPtr<ID3D12Resource> rb_res_[kMaxLayers][2];
+    uint8_t*               rb_cpu_[kMaxLayers][2]    = {};
     int              rb_next_bank_[kMaxLayers] = {};
     int              rb_layer_count_           = 0;
     UINT             rb_row_pitch_             = 0;
@@ -69,12 +74,12 @@ private:
     bool             rb_ready_                 = false;
 
     // D3D11 GPU path
-    ID3D11Device*        d3d11_dev_ = nullptr;
-    ID3D11DeviceContext* d3d11_ctx_ = nullptr;
+    ComPtr<ID3D11Device>        d3d11_dev_;
+    ComPtr<ID3D11DeviceContext> d3d11_ctx_;
 
     struct SharedSlot {
-        ID3D12Resource*   d3d12_tex = nullptr;
-        ID3D11Texture2D*  d3d11_tex = nullptr;
+        ComPtr<ID3D12Resource>  d3d12_tex;
+        ComPtr<ID3D11Texture2D> d3d11_tex;
     };
     SharedSlot shared_[kMaxLayers][2];
     int        shared_bank_[kMaxLayers] = {};
