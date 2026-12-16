@@ -1,14 +1,19 @@
 #include "logging.h"
 
-#include <cstdarg>
-#include <cstdio>
-
 namespace rs {
 namespace log {
 
-static logger_t g_info_fn    = nullptr;
-static logger_t g_error_fn   = nullptr;
-static logger_t g_verbose_fn = nullptr;
+namespace {
+
+logger_t g_info_fn    = nullptr;
+logger_t g_error_fn   = nullptr;
+logger_t g_verbose_fn = nullptr;
+
+}  // namespace
+
+logger_t GetInfoCallback()    { return g_info_fn; }
+logger_t GetErrorCallback()   { return g_error_fn; }
+logger_t GetVerboseCallback() { return g_verbose_fn; }
 
 void SetInfoCallback(logger_t fn)    { g_info_fn    = fn; }
 void SetErrorCallback(logger_t fn)   { g_error_fn   = fn; }
@@ -18,39 +23,5 @@ void ClearInfoCallback()             { g_info_fn    = nullptr; }
 void ClearErrorCallback()            { g_error_fn   = nullptr; }
 void ClearVerboseCallback()          { g_verbose_fn = nullptr; }
 
-void Info(const char* fmt, ...) {
-    if (!g_info_fn)
-        return;
-    char buf[1024];
-    va_list args;
-    va_start(args, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, args);
-    va_end(args);
-    g_info_fn(buf);
-}
-
-void Error(const char* fmt, ...) {
-    if (!g_error_fn)
-        return;
-    char buf[1024];
-    va_list args;
-    va_start(args, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, args);
-    va_end(args);
-    g_error_fn(buf);
-}
-
-void Verbose(const char* fmt, ...) {
-    if (!g_verbose_fn)
-        return;
-    char buf[1024];
-    va_list args;
-    va_start(args, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, args);
-    va_end(args);
-    g_verbose_fn(buf);
-}
-
 }  // namespace log
 }  // namespace rs
-

@@ -25,7 +25,7 @@ bool LoadStreamsFromRemote() {
                               0,
                               nullptr);
     if (pipe == INVALID_HANDLE_VALUE) {
-        rs::log::Error("[Streams] cannot open pipe (err=%lu) - is rs-agent running?", GetLastError());
+        rs::log::Error("[Streams] cannot open pipe (err={}) - is rs-agent running?", GetLastError());
         return false;
     }
 
@@ -57,25 +57,25 @@ bool LoadStreamsFromRemote() {
                 g_streams[i].handle = static_cast<uint64_t>(i + 1);
         }
 
-        rs::log::Info("[Streams] LoadStreamsFromRemote: %zu streams", g_streams.size());
+        rs::log::Info("[Streams] LoadStreamsFromRemote: {} streams", g_streams.size());
         for (size_t i = 0; i < g_streams.size(); ++i) {
             const auto& s = g_streams[i];
-            rs::log::Info("[Streams]   #%zu:", i);
-            rs::log::Info("[Streams]     handle:      %llu", static_cast<unsigned long long>(s.handle));
-            rs::log::Info("[Streams]     channel:     '%s'", s.channel.c_str());
-            rs::log::Info("[Streams]     mappingId:   %llu", static_cast<unsigned long long>(s.mapping_id));
-            rs::log::Info("[Streams]     iViewpoint:  %d", s.viewpoint);
-            rs::log::Info("[Streams]     name:        '%s'", s.name.c_str());
-            rs::log::Info("[Streams]     width:       %u", s.width);
-            rs::log::Info("[Streams]     height:      %u", s.height);
-            rs::log::Info("[Streams]     format:      %d", static_cast<int>(s.format));
-            rs::log::Info("[Streams]     clipping:    { L=%.2f R=%.2f T=%.2f B=%.2f }", s.clipping.left, s.clipping.right, s.clipping.top, s.clipping.bottom);
-            rs::log::Info("[Streams]     mappingName: '%s'", s.mapping_name.c_str());
-            rs::log::Info("[Streams]     iFragment:   %d", s.fragment);
+            rs::log::Info("[Streams]   #{}:", i);
+            rs::log::Info("[Streams]     handle:      {}", s.handle);
+            rs::log::Info("[Streams]     channel:     '{}'", s.channel);
+            rs::log::Info("[Streams]     mappingId:   {}", s.mapping_id);
+            rs::log::Info("[Streams]     iViewpoint:  {}", s.viewpoint);
+            rs::log::Info("[Streams]     name:        '{}'", s.name);
+            rs::log::Info("[Streams]     width:       {}", s.width);
+            rs::log::Info("[Streams]     height:      {}", s.height);
+            rs::log::Info("[Streams]     format:      {}", static_cast<int>(s.format));
+            rs::log::Info("[Streams]     clipping:    {{ L={:.2f} R={:.2f} T={:.2f} B={:.2f} }}", s.clipping.left, s.clipping.right, s.clipping.top, s.clipping.bottom);
+            rs::log::Info("[Streams]     mappingName: '{}'", s.mapping_name);
+            rs::log::Info("[Streams]     iFragment:   {}", s.fragment);
         }
         return true;
     } catch (const std::exception& e) {
-        rs::log::Error("[Streams] LoadStreamsFromRemote: JSON parse error: %s", e.what());
+        rs::log::Error("[Streams] LoadStreamsFromRemote: JSON parse error: {}", e.what());
         return false;
     }
 }

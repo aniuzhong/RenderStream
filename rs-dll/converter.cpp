@@ -16,14 +16,15 @@ Converter& Converter::Instance() {
     static Converter instance;
     static bool s_logged = false;
     if (!s_logged) {
-        rs::log::Info("[Converter] singleton created at %p", &instance);
+        rs::log::Info("[Converter] singleton created at {}", static_cast<const void*>(&instance));
         s_logged = true;
     }
     return instance;
 }
 
 Converter::~Converter() {
-    rs::log::Info("[Converter] destructor fired (device=%p queue=%p)", device_, queue_);
+    rs::log::Info("[Converter] destructor fired (device={} queue={})",
+                  static_cast<const void*>(device_), static_cast<const void*>(queue_));
     Shutdown();
 }
 
@@ -104,7 +105,7 @@ bool Converter::InitD3D11() {
     IDXGIFactory4* factory = nullptr;
     HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
     if (FAILED(hr) || !factory) {
-        rs::log::Info("[Converter] InitD3D11: CreateDXGIFactory1 failed (hr=0x%lX) - GPU sender unavailable",
+        rs::log::Info("[Converter] InitD3D11: CreateDXGIFactory1 failed (hr=0x{:X}) - GPU sender unavailable",
                       static_cast<unsigned long>(hr));
         return false;
     }
@@ -113,7 +114,7 @@ bool Converter::InitD3D11() {
     hr = factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter));
     factory->Release();
     if (FAILED(hr) || !adapter) {
-        rs::log::Info("[Converter] InitD3D11: EnumAdapterByLuid failed (hr=0x%lX) - GPU sender unavailable",
+        rs::log::Info("[Converter] InitD3D11: EnumAdapterByLuid failed (hr=0x{:X}) - GPU sender unavailable",
                       static_cast<unsigned long>(hr));
         return false;
     }
@@ -125,7 +126,7 @@ bool Converter::InitD3D11() {
     adapter->Release();
 
     if (FAILED(hr) || !d3d11_dev_) {
-        rs::log::Info("[Converter] InitD3D11: D3D11CreateDevice failed (hr=0x%lX) - GPU sender unavailable",
+        rs::log::Info("[Converter] InitD3D11: D3D11CreateDevice failed (hr=0x{:X}) - GPU sender unavailable",
                       static_cast<unsigned long>(hr));
         return false;
     }
@@ -190,7 +191,7 @@ bool Converter::EnsureSharedPool(int width, int height) {
             ID3D11Texture2D* d3d11Tex = nullptr;
             HRESULT hr = d3d11_dev_->CreateTexture2D(&d3d11Desc, nullptr, &d3d11Tex);
             if (FAILED(hr) || !d3d11Tex) {
-                rs::log::Error("[Converter] EnsureSharedPool: D3D11 CreateTexture2D failed (hr=0x%lX)",
+                rs::log::Error("[Converter] EnsureSharedPool: D3D11 CreateTexture2D failed (hr=0x{:X})",
                                static_cast<unsigned long>(hr));
                 ReleaseSharedPool();
                 return false;
@@ -199,7 +200,7 @@ bool Converter::EnsureSharedPool(int width, int height) {
             IDXGIResource* dxgiRes = nullptr;
             hr = d3d11Tex->QueryInterface(IID_PPV_ARGS(&dxgiRes));
             if (FAILED(hr) || !dxgiRes) {
-                rs::log::Error("[Converter] EnsureSharedPool: QueryInterface IDXGIResource failed (hr=0x%lX)",
+                rs::log::Error("[Converter] EnsureSharedPool: QueryInterface IDXGIResource failed (hr=0x{:X})",
                                static_cast<unsigned long>(hr));
                 d3d11Tex->Release();
                 ReleaseSharedPool();
@@ -210,7 +211,7 @@ bool Converter::EnsureSharedPool(int width, int height) {
             hr = dxgiRes->GetSharedHandle(&hShared);
             dxgiRes->Release();
             if (FAILED(hr) || !hShared) {
-                rs::log::Error("[Converter] EnsureSharedPool: GetSharedHandle failed (hr=0x%lX)",
+                rs::log::Error("[Converter] EnsureSharedPool: GetSharedHandle failed (hr=0x{:X})",
                                static_cast<unsigned long>(hr));
                 d3d11Tex->Release();
                 ReleaseSharedPool();
@@ -220,7 +221,7 @@ bool Converter::EnsureSharedPool(int width, int height) {
             ID3D12Resource* d3d12Tex = nullptr;
             hr = device_->OpenSharedHandle(hShared, IID_PPV_ARGS(&d3d12Tex));
             if (FAILED(hr) || !d3d12Tex) {
-                rs::log::Error("[Converter] EnsureSharedPool: D3D12 OpenSharedHandle failed (hr=0x%lX)",
+                rs::log::Error("[Converter] EnsureSharedPool: D3D12 OpenSharedHandle failed (hr=0x{:X})",
                                static_cast<unsigned long>(hr));
                 d3d11Tex->Release();
                 ReleaseSharedPool();
@@ -236,7 +237,7 @@ bool Converter::EnsureSharedPool(int width, int height) {
     shared_w_ = w;
     shared_h_ = h;
     shared_ready_ = true;
-    rs::log::Info("[Converter] EnsureSharedPool: %dx%d x%dx2 ready", w, h, n_l);
+    rs::log::Info("[Converter] EnsureSharedPool: {}x{} x{}x2 ready", w, h, n_l);
     return true;
 }
 
@@ -418,14 +419,14 @@ bool Converter::Submit(const SenderFrame* frame, int layer_key, FrameFormat fmt)
                 const UINT64 after = fence_[wait_idx]->GetCompletedValue();
 
                 if (wait_result != WAIT_OBJECT_0) {
-                    rs::log::Error("[Converter] FENCE TIMEOUT #%d: slot=%d expected=%llu before=%llu after=%llu waited=%.1fms - likely TDR or GPU hang",
+                    rs::log::Error("[Converter] FENCE TIMEOUT #{}: slot={} expected={} before={} after={} waited={:.1f}ms - likely TDR or GPU hang",
                         s_frame, wait_idx, expected, before, after, wait_ms);
                     assert(wait_result == WAIT_OBJECT_0 && "GPU fence wait must succeed within timeout (5s) - possible TDR or GPU hang");
                 } else if (wait_ms > 1000.0) {
-                    rs::log::Error("[Converter] FENCE SLOW #%d: slot=%d expected=%llu before=%llu after=%llu waited=%.1fms - GPU under heavy load",
+                    rs::log::Error("[Converter] FENCE SLOW #{}: slot={} expected={} before={} after={} waited={:.1f}ms - GPU under heavy load",
                         s_frame, wait_idx, expected, before, after, wait_ms);
                 } else if (wait_ms > 100.0) {
-                    rs::log::Info("[Converter] FENCE WARN #%d: slot=%d expected=%llu before=%llu after=%llu waited=%.1fms",
+                    rs::log::Info("[Converter] FENCE WARN #{}: slot={} expected={} before={} after={} waited={:.1f}ms",
                         s_frame, wait_idx, expected, before, after, wait_ms);
                 } /* else if (s_frame <= 30) {
                     // Per-frame fence logging - useful for debugging timing issues.

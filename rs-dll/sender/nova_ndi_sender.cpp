@@ -59,7 +59,7 @@ bool NovaNdiSender::LoadDLL() {
             char newPath[33768];
             snprintf(newPath, sizeof(newPath), "%s;%s", subDir, curPath);
             SetEnvironmentVariableA("PATH", newPath);
-            rs::log::Info("[NovaNdiSender] PATH += %s", subDir);
+            rs::log::Info("[NovaNdiSender] PATH += {}", subDir);
         }
     }
 
@@ -68,7 +68,7 @@ bool NovaNdiSender::LoadDLL() {
 
     dll_ = LoadLibraryA(dllPath);
     if (!dll_) {
-        rs::log::Error("[NovaNdiSender] LoadLibrary NovaNDISenderCore.dll failed (err=%lu)", GetLastError());
+        rs::log::Error("[NovaNdiSender] LoadLibrary NovaNDISenderCore.dll failed (err={})", GetLastError());
         return false;
     }
 
@@ -95,9 +95,9 @@ bool NovaNdiSender::LoadDLL() {
         if (pfnSetLog) {
             pfnSetLog([](int level, const char* msg) {
                 if (level <= 1)  // ERROR or WARNING
-                    rs::log::Error("[NovaNDI-internal] %s", msg);
+                    rs::log::Error("[NovaNDI-internal] {}", msg);
                 else
-                    rs::log::Info("[NovaNDI-internal] %s", msg);
+                    rs::log::Info("[NovaNDI-internal] {}", msg);
             });
             rs::log::Info("[NovaNdiSender] NovaNDI log callback registered");
         }
@@ -137,8 +137,8 @@ bool NovaNdiSender::Start(const std::string& dc_node) {
     std::lock_guard lock(mutex_);
     StopLocked();
 
-    rs::log::Info("[NovaNdiSender] Start: dc_node='%s' dll_loaded=%d",
-                  dc_node.c_str(), dll_ ? 1 : 0);
+    rs::log::Info("[NovaNdiSender] Start: dc_node='{}' dll_loaded={}",
+                  dc_node, dll_ ? 1 : 0);
 
     if (!dll_ && !LoadDLL()) {
         rs::log::Error("[NovaNdiSender] Start: LoadDLL failed, abort");
@@ -150,7 +150,7 @@ bool NovaNdiSender::Start(const std::string& dc_node) {
 
     // Check for GPU path availability
     ID3D11Device* d3d11 = Converter::Instance().GetD3D11Device();
-    rs::log::Info("[NovaNdiSender] Start: D3D11 device %s",
+    rs::log::Info("[NovaNdiSender] Start: D3D11 device {}",
                   d3d11 ? "available (GPU path enabled)" : "not available (CPU only)");
 
     const auto& streams = Streams();
@@ -162,7 +162,7 @@ bool NovaNdiSender::Start(const std::string& dc_node) {
         l.channel = s.channel;
         l.width   = cw;
         l.height  = ch;
-        rs::log::Info("[NovaNdiSender] Configure: layer %d channel='%s' %dx%d", i, l.channel.c_str(), cw, ch);
+        rs::log::Info("[NovaNdiSender] Configure: layer {} channel='{}' {}x{}", i, l.channel, cw, ch);
     }
 
     if (layers_.empty()) {
@@ -192,10 +192,10 @@ bool NovaNdiSender::Start(const std::string& dc_node) {
                                         kAudioModeNone, nullptr, 0);
             if (l.gpu_context) {
                 pfn_start_(l.gpu_context);
-                rs::log::Info("[NovaNdiSender] Start: GPU '%s' HX %dx%d", ndi_name, l.width, l.height);
+                rs::log::Info("[NovaNdiSender] Start: GPU '{}' HX {}x{}", ndi_name, l.width, l.height);
                 continue;  // GPU path active - skip CPU fallback context
             }
-            rs::log::Info("[NovaNdiSender] Start: GPU CreateSendFrameContext failed for '%s' - falling back to CPU",
+            rs::log::Info("[NovaNdiSender] Start: GPU CreateSendFrameContext failed for '{}' - falling back to CPU",
                           ndi_name);
         }
 
@@ -205,7 +205,7 @@ bool NovaNdiSender::Start(const std::string& dc_node) {
                                 kVideoModeBGRA, 60.0f,
                                 kAudioModeNone, nullptr, 0);
         if (!l.context) {
-            rs::log::Error("[NovaNdiSender] Start: CPU CreateSendFrameContext failed for '%s'", ndi_name);
+            rs::log::Error("[NovaNdiSender] Start: CPU CreateSendFrameContext failed for '{}'", ndi_name);
             for (auto& [id2, l2] : layers_) {
                 if (id2 == layer_id)
                     break;
@@ -227,7 +227,7 @@ bool NovaNdiSender::Start(const std::string& dc_node) {
         }
         pfn_start_(l.context);
 
-        rs::log::Info("[NovaNdiSender] Start: '%s' %dx%d row_pitch=%u", ndi_name, l.width, l.height, row_pitch_);
+        rs::log::Info("[NovaNdiSender] Start: '{}' {}x{} row_pitch={}", ndi_name, l.width, l.height, row_pitch_);
     }
 
     started_ = true;
@@ -240,7 +240,7 @@ bool NovaNdiSender::Start(const std::string& dc_node) {
             }
         }
     }
-    rs::log::Info("[NovaNdiSender] Start: success, %zu layers ready (gpu=%d)", layers_.size(), gpu_ready_ ? 1 : 0);
+    rs::log::Info("[NovaNdiSender] Start: success, {} layers ready (gpu={})", layers_.size(), gpu_ready_ ? 1 : 0);
     return true;
 }
 
@@ -249,7 +249,7 @@ bool NovaNdiSender::Send(int layer_id, const uint8_t* data) {
     if (!started_ || !data) {
         static int s_not_ready = 0;
         if (++s_not_ready <= 3)
-            rs::log::Info("[NovaNdiSender] Send(%d): not ready (started=%d data=%p)",
+            rs::log::Info("[NovaNdiSender] Send({}): not ready (started={} data={})",
                           layer_id, started_ ? 1 : 0, static_cast<const void*>(data));
         return false;
     }
@@ -258,7 +258,7 @@ bool NovaNdiSender::Send(int layer_id, const uint8_t* data) {
     if (it == layers_.end()) {
         static int s_no_layer = 0;
         if (++s_no_layer <= 3)
-            rs::log::Info("[NovaNdiSender] Send(%d): layer not found (%zu total)", layer_id, layers_.size());
+            rs::log::Info("[NovaNdiSender] Send({}): layer not found ({} total)", layer_id, layers_.size());
         return false;
     }
 
@@ -266,7 +266,7 @@ bool NovaNdiSender::Send(int layer_id, const uint8_t* data) {
     if (!l.context) {
         static int s_no_ctx = 0;
         if (++s_no_ctx <= 3)
-            rs::log::Info("[NovaNdiSender] Send(%d): context is null for channel '%s'", layer_id, l.channel.c_str());
+            rs::log::Info("[NovaNdiSender] Send({}): context is null for channel '{}'", layer_id, l.channel);
         return false;
     }
 
@@ -288,7 +288,7 @@ bool NovaNdiSender::SendTexture(void* d3d11_tex, int layer_id) {
     if (!started_ || !gpu_ready_) {
         static int s_not_gpu = 0;
         if (++s_not_gpu <= 3)
-            rs::log::Info("[NovaNdiSender] SendTexture(%d): not GPU-ready", layer_id);
+            rs::log::Info("[NovaNdiSender] SendTexture({}): not GPU-ready", layer_id);
         return false;
     }
 
@@ -300,7 +300,7 @@ bool NovaNdiSender::SendTexture(void* d3d11_tex, int layer_id) {
     if (!l.gpu_context) {
         static int s_no_gpu_ctx = 0;
         if (++s_no_gpu_ctx <= 3)
-            rs::log::Info("[NovaNdiSender] SendTexture(%d): no GPU context for '%s'", layer_id, l.channel.c_str());
+            rs::log::Info("[NovaNdiSender] SendTexture({}): no GPU context for '{}'", layer_id, l.channel);
         return false;
     }
 

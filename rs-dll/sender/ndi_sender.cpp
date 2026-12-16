@@ -14,7 +14,7 @@ static int64_t NowMs() {
 }
 
 NdiSender::~NdiSender() {
-    rs::log::Info("[NdiSender] ~NdiSender destructor fired (started=%d layers=%zu)", started_ ? 1 : 0, layers_.size());
+    rs::log::Info("[NdiSender] ~NdiSender destructor fired (started={} layers={})", started_ ? 1 : 0, layers_.size());
     Stop();
 }
 
@@ -54,7 +54,7 @@ bool NdiSender::Start(const std::string& dc_node) {
         l.channel = s.channel;
         l.width   = cw;
         l.height  = ch;
-        rs::log::Info("[NdiSender] Configure: layer %d channel='%s' %dx%d", i, l.channel.c_str(), cw, ch);
+        rs::log::Info("[NdiSender] Configure: layer {} channel='{}' {}x{}", i, l.channel, cw, ch);
     }
 
     if (layers_.empty()) {
@@ -77,7 +77,7 @@ bool NdiSender::Start(const std::string& dc_node) {
         NDIlib_send_create_t desc = {ndi_name, nullptr};
         l.instance = NDIlib_send_create(&desc);
         if (!l.instance) {
-            rs::log::Error("[NdiSender] Start: NDIlib_send_create failed for '%s'", ndi_name);
+            rs::log::Error("[NdiSender] Start: NDIlib_send_create failed for '{}'", ndi_name);
             for (auto& [id2, l2] : layers_) {
                 if (id2 == layer_id)
                     break;
@@ -90,7 +90,7 @@ bool NdiSender::Start(const std::string& dc_node) {
             return false;
         }
         l.started_ms = NowMs();
-        rs::log::Info("[NdiSender] Start: '%s' %dx%d row_pitch=%u", ndi_name, l.width, l.height, row_pitch_);
+        rs::log::Info("[NdiSender] Start: '{}' {}x{} row_pitch={}", ndi_name, l.width, l.height, row_pitch_);
     }
 
     started_ = true;

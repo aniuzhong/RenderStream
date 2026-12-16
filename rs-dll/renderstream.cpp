@@ -58,7 +58,7 @@ extern "C" RENDER_STREAM_API void rs_unregisterVerboseLoggingFunc()          { r
 extern "C" RENDER_STREAM_API RS_ERROR rs_initialise(int expectedVersionMajor, int expectedVersionMinor) {
     if (expectedVersionMajor != RENDER_STREAM_VERSION_MAJOR ||
         expectedVersionMinor != RENDER_STREAM_VERSION_MINOR) {
-        rs::log::Error("[rs_initialise] incompatible API version %d.%d (expected %d.%d)",
+        rs::log::Error("[rs_initialise] incompatible API version {}.{} (expected {}.{})",
                        expectedVersionMajor, expectedVersionMinor,
                        RENDER_STREAM_VERSION_MAJOR, RENDER_STREAM_VERSION_MINOR);
         return RS_ERROR_INCOMPATIBLE_VERSION;
@@ -74,7 +74,7 @@ extern "C" RENDER_STREAM_API RS_ERROR rs_initialise(int expectedVersionMajor, in
     try {
         g_link = std::make_unique<rs::Link>();
     } catch (const std::exception& e) {
-        rs::log::Error("[rs_initialise] network listener on port %u failed: %s", rs::Link::kPort, e.what());
+        rs::log::Error("[rs_initialise] network listener on port {} failed: {}", rs::Link::kPort, e.what());
         return RS_ERROR_UNSPECIFIED;
     }
 
@@ -114,7 +114,7 @@ extern "C" RENDER_STREAM_API RS_ERROR rs_loadSchema(const char* assetPath, Schem
 
     auto opt_s = rs::load_schema_file(json_path);
     if (!opt_s) {
-        rs::log::Error("rs_loadSchema: failed to load %s", json_path.c_str());
+        rs::log::Error("rs_loadSchema: failed to load {}", json_path);
         if (outSchema)
             std::memset(outSchema, 0, sizeof(Schema));
         if (!outSchema)
@@ -136,12 +136,12 @@ extern "C" RENDER_STREAM_API RS_ERROR rs_loadSchema(const char* assetPath, Schem
 
     ::Schema* result = opt_s->to_c(outSchema, *nBytes);
     if (!result) {
-        rs::log::Error("rs_loadSchema: to_c failed for %s", json_path.c_str());
+        rs::log::Error("rs_loadSchema: to_c failed for {}", json_path);
         std::memset(outSchema, 0, sizeof(Schema));
         return RS_ERROR_NOTFOUND;
     }
 
-    rs::log::Info("rs_loadSchema: loaded %s (%u scenes, %u channels)", json_path.c_str(), result->scenes.nScenes, result->channels.nChannels);
+    rs::log::Info("rs_loadSchema: loaded {} ({} scenes, {} channels)", json_path, result->scenes.nScenes, result->channels.nChannels);
     *nBytes = sizeof(Schema);
     return RS_ERROR_SUCCESS;
 }
@@ -154,11 +154,11 @@ extern "C" RENDER_STREAM_API RS_ERROR rs_saveSchema(const char* assetPath, Schem
     rs::schema s = rs::schema::from_c(inSchema);
 
     if (!rs::save_schema_file(json_path, s)) {
-        rs::log::Error("rs_saveSchema: failed to write %s", json_path.c_str());
+        rs::log::Error("rs_saveSchema: failed to write {}", json_path);
         return RS_ERROR_NOTFOUND;
     }
 
-    rs::log::Info("rs_saveSchema: written %s", json_path.c_str());
+    rs::log::Info("rs_saveSchema: written {}", json_path);
     return RS_ERROR_SUCCESS;
 }
 
@@ -170,14 +170,14 @@ extern "C" RENDER_STREAM_API RS_ERROR rs_setSchema(Schema* schema) {
         auto& scene = schema->scenes.scenes[i];
         if (scene.hash == 0 && scene.name) {
             scene.hash = std::hash<std::string>{}(scene.name);
-            rs::log::Info("[rs_setSchema] scene[%u] '%s' hash=%llu", i, scene.name, static_cast<unsigned long long>(scene.hash));
+            rs::log::Info("[rs_setSchema] scene[{}] '{}' hash={}", i, scene.name, scene.hash);
         }
 
         for (uint32_t k = 0; k < scene.nParameters && scene.parameters; ++k) {
             auto& parameter = scene.parameters[k];
             if (parameter.type == RS_PARAMETER_ARRAY) {
                 if (parameter.nElements == 0) {
-                    rs::log::Error("[rs_setSchema] array parameter '%s' has zero elements",
+                    rs::log::Error("[rs_setSchema] array parameter '{}' has zero elements",
                                    parameter.key ? parameter.key : "(unnamed)");
                 }
             } else if (parameter.nElements == 0) {
@@ -202,10 +202,10 @@ extern "C" RENDER_STREAM_API RS_ERROR rs_getStreams(StreamDescriptions* out, uin
 
         std::string prefix = GetArg(L"dc_node");
         if (g_sender->Start(prefix)) {
-            rs::log::Info("[rs_getStreams] Sender started: %zu layers, prefix '%s'",
+            rs::log::Info("[rs_getStreams] Sender started: {} layers, prefix '{}'",
                           g_sender->LayerCount(), prefix.empty() ? "(none)" : prefix.c_str());
         } else {
-            rs::log::Error("[rs_getStreams] Sender start failed for prefix '%s'",
+            rs::log::Error("[rs_getStreams] Sender start failed for prefix '{}'",
                            prefix.empty() ? "(none)" : prefix.c_str());
         }
     }
@@ -285,7 +285,7 @@ extern "C" RENDER_STREAM_API RS_ERROR rs_getFrameParameters(uint64_t schemaHash,
     if (vals.empty()) {
         static int s_warn = 0;
         if (++s_warn <= 5)
-            rs::log::Info("[rs_getFrameParameters] hash=%llu: no param_values in this tick", static_cast<unsigned long long>(schemaHash));
+            rs::log::Info("[rs_getFrameParameters] hash={}: no param_values in this tick", schemaHash);
         return RS_ERROR_SUCCESS;
     }
 
@@ -307,7 +307,7 @@ extern "C" RENDER_STREAM_API RS_ERROR rs_getFrameImageData(uint64_t schemaHash, 
     if (imgs.empty()) {
         static int s_warn = 0;
         if (++s_warn <= 5)
-            rs::log::Info("[rs_getFrameImageData] hash=%llu: no image_refs in this tick", static_cast<unsigned long long>(schemaHash));
+            rs::log::Info("[rs_getFrameImageData] hash={}: no image_refs in this tick", schemaHash);
         return RS_ERROR_SUCCESS;
     }
 
@@ -348,8 +348,8 @@ extern "C" RENDER_STREAM_API RS_ERROR rs_getFrameText(uint64_t schemaHash, uint3
     if (textParamIndex >= texts.size()) {
         static int s_warn = 0;
         if (++s_warn <= 5)
-            rs::log::Info("[rs_getFrameText] hash=%llu index=%u out of range (total=%zu)",
-                static_cast<unsigned long long>(schemaHash), textParamIndex, texts.size());
+            rs::log::Info("[rs_getFrameText] hash={} index={} out of range (total={})",
+                schemaHash, textParamIndex, texts.size());
         return RS_ERROR_NOTFOUND;
     }
 
@@ -454,14 +454,14 @@ extern "C" RENDER_STREAM_API RS_ERROR rs_sendFrame2(StreamHandle streamHandle, c
             if (!g_sender->Send(out.layer_id, out.cpu_ptr)) {
                 static int s_send_fail = 0;
                 if (++s_send_fail <= 10)
-                    rs::log::Info("[rs_sendFrame2] Send failed for layer %d", out.layer_id);
+                    rs::log::Info("[rs_sendFrame2] Send failed for layer {}", out.layer_id);
             }
         }
         if (out.d3d11_tex) {
             if (!g_sender->SendTexture(out.d3d11_tex, out.layer_id)) {
                 static int s_gpu_send_fail = 0;
                 if (++s_gpu_send_fail <= 10)
-                    rs::log::Info("[rs_sendFrame2] SendTexture failed for layer %d", out.layer_id);
+                    rs::log::Info("[rs_sendFrame2] SendTexture failed for layer {}", out.layer_id);
             }
         }
     }

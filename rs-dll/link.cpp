@@ -14,7 +14,7 @@ Session::Session(asio::ip::tcp::socket socket,
     , on_disconnect_(std::move(on_disconnect))
 {
     auto remote = socket_.remote_endpoint();
-    rs::log::Info("[Session] created: %s:%u", remote.address().to_string().c_str(), remote.port());
+    rs::log::Info("[Session] created: {}:{}", remote.address().to_string(), remote.port());
 }
 
 Session::~Session() {
@@ -35,7 +35,7 @@ void Session::BeginRead() {
 
 void Session::OnRead(const std::error_code& ec, size_t n) {
     if (ec) {
-        rs::log::Info("[Session] disconnected: %s", ec.message().c_str());
+        rs::log::Info("[Session] disconnected: {}", ec.message());
         if (on_disconnect_)
             on_disconnect_();
         return;
@@ -89,7 +89,7 @@ void Session::DoWrite() {
 Link::Link()
     : acceptor_(io_, asio::ip::tcp::endpoint(asio::ip::tcp::v4(), kPort))
 {
-    rs::log::Info("[Link] listening on port %u", kPort);
+    rs::log::Info("[Link] listening on port {}", kPort);
     BeginAccept();
     io_thread_ = std::thread([this] { IoLoop(); });
 }
@@ -114,7 +114,7 @@ void Link::BeginAccept() {
 
 void Link::OnAccept(const std::error_code& ec, asio::ip::tcp::socket socket) {
     if (ec) {
-        rs::log::Info("[Link] accept stopped: %s", ec.message().c_str());
+        rs::log::Info("[Link] accept stopped: {}", ec.message());
         return;
     }
     rs::log::Info("[Link] new connection");
@@ -146,7 +146,7 @@ void Link::OnTick(const std::string& line) {
         }
         cv_.notify_one();
     } catch (const std::exception& e) {
-        rs::log::Error("[Link] parse error: %s", e.what());
+        rs::log::Error("[Link] parse error: {}", e.what());
     }
 }
 
@@ -209,7 +209,7 @@ void Link::SetFollower(bool f) {
     if (is_follower_ == f)
         return;
     is_follower_ = f;
-    rs::log::Info("[Link] SetFollower: %s", f ? "true (follower mode)" : "false (controller mode)");
+    rs::log::Info("[Link] SetFollower: {}", f ? "true (follower mode)" : "false (controller mode)");
 }
 
 RS_ERROR Link::BeginFollowerFrame(double tTracked) {
@@ -223,12 +223,12 @@ RS_ERROR Link::BeginFollowerFrame(double tTracked) {
         std::lock_guard lock(mutex_);
         if (tick_version_ == 0) {
             if (s_call <= 3)
-                rs::log::Info("[Link] BeginFollowerFrame #%d t=%.3f: no tick received yet (version=0)",
+                rs::log::Info("[Link] BeginFollowerFrame #{} t={:.3f}: no tick received yet (version=0)",
                               s_call, tTracked);
             return RS_ERROR_SUCCESS;
         } else if (tick_version_ == last_consumed_version_) {
             if (s_call <= 3)
-                rs::log::Info("[Link] BeginFollowerFrame #%d t=%.3f: tick already consumed (version=%d)",
+                rs::log::Info("[Link] BeginFollowerFrame #{} t={:.3f}: tick already consumed (version={})",
                               s_call, tTracked, tick_version_);
             return RS_ERROR_SUCCESS;
         } else {
@@ -241,7 +241,7 @@ RS_ERROR Link::BeginFollowerFrame(double tTracked) {
     last_t_tracked_ = tTracked;
 
     if (s_call <= 5 || s_call % 120 == 0)
-        rs::log::Info("[Link] BeginFollowerFrame #%d t=%.3f dt=%.4f cameras=%zu params=%zu texts=%zu",
+        rs::log::Info("[Link] BeginFollowerFrame #{} t={:.3f} dt={:.4f} cameras={} params={} texts={}",
                       s_call, tTracked, dt,
                       published_->cameras.size(),
                       published_->param_values.size(),
