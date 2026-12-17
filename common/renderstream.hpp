@@ -897,4 +897,223 @@ inline void from_json(const nlohmann::json& j, Announcement& a) {
     }
 }
 
+// ============================================================
+// REST protocol - paths and data models
+// ============================================================
+
+namespace http {
+
+inline constexpr std::string_view kHealthPath = "/api/health";
+inline constexpr std::string_view kNodeInfoPath = "/api/node/info";
+inline constexpr std::string_view kUnrealListPath = "/api/unreal/list";
+inline constexpr std::string_view kUnrealStatusPath = "/api/unreal/status";
+inline constexpr std::string_view kUnrealKillPath = "/api/unreal/kill";
+inline constexpr std::string_view kRenderStreamSchemaPath = "/api/renderstream/schema";
+inline constexpr std::string_view kRenderStreamLaunchPath = "/api/renderstream/launch";
+
+struct HealthResponse {
+    std::string status;
+};
+
+inline void to_json(nlohmann::json& j, const HealthResponse& r) {
+    j = {{"status", r.status}};
+}
+
+inline void from_json(const nlohmann::json& j, HealthResponse& r) {
+    r.status = j.value("status", std::string{});
+}
+
+struct VirtualScreen {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+};
+
+inline void to_json(nlohmann::json& j, const VirtualScreen& s) {
+    j = {
+        {"x", s.x},
+        {"y", s.y},
+        {"w", s.w},
+        {"h", s.h},
+    };
+}
+
+inline void from_json(const nlohmann::json& j, VirtualScreen& s) {
+    s.x = j.value("x", 0);
+    s.y = j.value("y", 0);
+    s.w = j.value("w", 0);
+    s.h = j.value("h", 0);
+}
+
+struct DisplayInfo {
+    int         index   = 0;
+    int         x       = 0;
+    int         y       = 0;
+    int         w       = 0;
+    int         h       = 0;
+    bool        primary = false;
+    std::string name;
+};
+
+inline void to_json(nlohmann::json& j, const DisplayInfo& d) {
+    j = {
+        {"index",   d.index},
+        {"x",       d.x},
+        {"y",       d.y},
+        {"w",       d.w},
+        {"h",       d.h},
+        {"primary", d.primary},
+        {"name",    d.name},
+    };
+}
+
+inline void from_json(const nlohmann::json& j, DisplayInfo& d) {
+    d.index   = j.value("index", 0);
+    d.x       = j.value("x", 0);
+    d.y       = j.value("y", 0);
+    d.w       = j.value("w", 0);
+    d.h       = j.value("h", 0);
+    d.primary = j.value("primary", false);
+    d.name    = j.value("name", std::string{});
+}
+
+struct NodeInfo {
+    std::string              hostname;
+    VirtualScreen            virtual_screen;
+    std::vector<DisplayInfo> displays;
+};
+
+inline void to_json(nlohmann::json& j, const NodeInfo& n) {
+    j = {
+        {"hostname",       n.hostname},
+        {"virtual_screen", n.virtual_screen},
+        {"displays",       n.displays},
+    };
+}
+
+inline void from_json(const nlohmann::json& j, NodeInfo& n) {
+    n.hostname = j.value("hostname", std::string{});
+    if (auto it = j.find("virtual_screen"); it != j.end() && it->is_object())
+        from_json(*it, n.virtual_screen);
+    else
+        n.virtual_screen = {};
+    n.displays = rs::detail::read_json_array<DisplayInfo>(j, "displays");
+}
+
+struct ProcessInfo {
+    int pid = 0;
+};
+
+inline void to_json(nlohmann::json& j, const ProcessInfo& p) {
+    j = {{"pid", p.pid}};
+}
+
+inline void from_json(const nlohmann::json& j, ProcessInfo& p) {
+    p.pid = j.value("pid", 0);
+}
+
+struct SessionStatus {
+    std::string       state = "idle";
+    int               pid = 0;
+    int64_t           launched_at = 0;
+    int64_t           pipe_connected_at = 0;
+    std::optional<int> exit_code;
+    int64_t           exited_at = 0;
+};
+
+inline void to_json(nlohmann::json& j, const SessionStatus& s) {
+    j = {
+        {"state",             s.state},
+        {"pid",               s.pid},
+        {"launched_at",       s.launched_at},
+        {"pipe_connected_at", s.pipe_connected_at},
+        {"exit_code",         s.exit_code ? nlohmann::json(*s.exit_code) : nlohmann::json(nullptr)},
+        {"exited_at",         s.exited_at},
+    };
+}
+
+inline void from_json(const nlohmann::json& j, SessionStatus& s) {
+    s.state             = j.value("state", "idle");
+    s.pid               = j.value("pid", 0);
+    s.launched_at       = j.value("launched_at", int64_t{0});
+    s.pipe_connected_at = j.value("pipe_connected_at", int64_t{0});
+    s.exited_at         = j.value("exited_at", int64_t{0});
+    s.exit_code.reset();
+    if (auto it = j.find("exit_code"); it != j.end() && !it->is_null() && it->is_number_integer())
+        s.exit_code = it->get<int>();
+}
+
+struct KillRequest {
+    int pid = 0;
+};
+
+inline void to_json(nlohmann::json& j, const KillRequest& r) {
+    j = {{"pid", r.pid}};
+}
+
+inline void from_json(const nlohmann::json& j, KillRequest& r) {
+    r.pid = j.value("pid", 0);
+}
+
+struct KillResponse {
+    bool success = false;
+};
+
+inline void to_json(nlohmann::json& j, const KillResponse& r) {
+    j = {{"success", r.success}};
+}
+
+inline void from_json(const nlohmann::json& j, KillResponse& r) {
+    r.success = j.value("success", false);
+}
+
+struct LaunchRequest {
+    std::string     engine_exe;
+    std::string     project;
+    std::string     map;
+    std::string     node_name;
+    nlohmann::json  ndisplay;
+    nlohmann::json  streams = nlohmann::json::array();
+};
+
+inline void to_json(nlohmann::json& j, const LaunchRequest& r) {
+    j = {
+        {"engine_exe", r.engine_exe},
+        {"project",    r.project},
+        {"map",        r.map},
+        {"node_name",  r.node_name},
+        {"streams",    r.streams},
+    };
+    if (!r.ndisplay.is_null())
+        j["ndisplay"] = r.ndisplay;
+}
+
+inline void from_json(const nlohmann::json& j, LaunchRequest& r) {
+    r.engine_exe = j.value("engine_exe", std::string{});
+    r.project    = j.value("project", std::string{});
+    r.map        = j.value("map", std::string{});
+    r.node_name  = j.value("node_name", std::string{});
+    r.ndisplay   = nullptr;
+    if (auto it = j.find("ndisplay"); it != j.end())
+        r.ndisplay = *it;
+    r.streams = nlohmann::json::array();
+    if (auto it = j.find("streams"); it != j.end())
+        r.streams = *it;
+}
+
+struct LaunchResponse {
+    int pid = 0;
+};
+
+inline void to_json(nlohmann::json& j, const LaunchResponse& r) {
+    j = {{"pid", r.pid}};
+}
+
+inline void from_json(const nlohmann::json& j, LaunchResponse& r) {
+    r.pid = j.value("pid", 0);
+}
+
+} // namespace http
+
 }  // namespace rs

@@ -1,6 +1,7 @@
 #include "client.h"
 
-#include <httplib.h>
+#include "http.h"
+
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
@@ -101,47 +102,38 @@ int RenderStreamClient::Discover(int timeout_ms, RS_OnNodeDiscovered on_node, vo
 }
 
 // ============================================================
-// HTTP helpers
-// ============================================================
-
-static httplib::Client MakeClient(const std::string& host, int port) {
-    httplib::Client cli(host.c_str(), port);
-    cli.set_connection_timeout(3, 0);
-    cli.set_read_timeout(5, 0);
-    return cli;
-}
-
-// ============================================================
 // Queries
 // ============================================================
 
+static bool ValidEndpoint(const char* host, int port) {
+    return host && host[0] != '\0' && port > 0 && port <= 65535;
+}
+
 int RenderStreamClient::LoadNodeInfo(const char* host, int port, RS_OnNodeInfo on_info, void* userdata) {
-    if (!on_info) return 0;
-    auto res = MakeClient(host, port).Get("/api/node/info");
-    if (!res || res->status != 200)
-        return 0;
-    on_info(res->body.c_str(), userdata);
+    if (!on_info || !ValidEndpoint(host, port)) return 0;
+
+    auto info = rs::http::GetNodeInfo(host, static_cast<uint16_t>(port));
+    if (!info) return 0;
+
+    const auto json = nlohmann::json(*info).dump();
+    on_info(json.c_str(), userdata);
     return 1;
 }
 
 int RenderStreamClient::LoadSchema(const char* host, int port, const char* project_path,
                                      RS_OnSchemaLoaded on_schema, void* userdata) {
-    if (!on_schema) return 0;
+    if (!on_schema || !project_path || !ValidEndpoint(host, port)) return 0;
 
-    std::string url = "/api/renderstream/schema?project=" + std::string(project_path);
-    auto res = MakeClient(host, port).Get(url.c_str());
-    if (!res || res->status != 200)
+    auto result = rs::http::GetRenderStreamSchema(
+        host, static_cast<uint16_t>(port), project_path);
+    if (!result) {
+        if (on_log_)
+            on_log_("schema error: " + result.error().message);
         return 0;
+    }
 
     try {
-        auto body = nlohmann::json::parse(res->body);
-        if (body.contains("error")) {
-            if (on_log_)
-                on_log_("schema error: " + body.value("error", std::string("unknown")));
-            return 0;
-        }
-
-        schema_ = body.get<rs::schema>();
+        schema_ = std::move(*result);
         if (schema_.scenes.empty()) {
             if (on_log_)
                 on_log_("schema has no scenes: " + std::string(project_path));
@@ -192,7 +184,8 @@ int RenderStreamClient::LoadSchema(const char* host, int port, const char* proje
             }
         }
 
-        on_schema(res->body.c_str(), userdata);
+        const auto json = nlohmann::json(schema_).dump();
+        on_schema(json.c_str(), userdata);
         return 1;
     } catch (const std::exception& e) {
         if (on_log_)
@@ -202,31 +195,22 @@ int RenderStreamClient::LoadSchema(const char* host, int port, const char* proje
 }
 
 int RenderStreamClient::GetSessionStatus(const char* host, int port, RS_Status* out) {
-    if (!out) return 0;
+    if (!out || !ValidEndpoint(host, port)) return 0;
 
-    auto res = MakeClient(host, port).Get("/api/unreal/status");
-    if (!res || res->status != 200)
-        return 0;
+    auto result = rs::http::GetUnrealStatus(host, static_cast<uint16_t>(port));
+    if (!result) return 0;
 
-    try {
-        auto j = nlohmann::json::parse(res->body);
-        std::string state_str = j.value("state", "idle");
+    const auto& status = *result;
+    out->pid               = status.pid;
+    out->exit_code         = status.exit_code.value_or(-1);
+    out->launched_at       = status.launched_at;
+    out->pipe_connected_at = status.pipe_connected_at;
 
-        out->pid    = j.value("pid", 0);
-        out->exit_code = -1;
-        if (!j["exit_code"].is_null())
-            out->exit_code = j["exit_code"].get<int>();
-        out->launched_at        = j.value("launched_at", int64_t{0});
-        out->pipe_connected_at  = j.value("pipe_connected_at", int64_t{0});
+    if (status.state == "launching")      out->state = 1;
+    else if (status.state == "running")   out->state = 2;
+    else                                  out->state = 0;
 
-        if (state_str == "launching")      out->state = 1;
-        else if (state_str == "running")   out->state = 2;
-        else                               out->state = 0;
-
-        return 1;
-    } catch (...) {
-        return 0;
-    }
+    return 1;
 }
 
 // ============================================================
@@ -234,28 +218,28 @@ int RenderStreamClient::GetSessionStatus(const char* host, int port, RS_Status* 
 // ============================================================
 
 int RenderStreamClient::LaunchUnrealEditor(const char* host, int port, const char* config_json) {
-    auto res = MakeClient(host, port)
-        .Post("/api/renderstream/launch", config_json, "application/json");
-    if (!res || res->status != 200)
-        return 0;
+    if (!config_json || !ValidEndpoint(host, port)) return 0;
+
+    rs::http::LaunchRequest request;
     try {
-        return nlohmann::json::parse(res->body).value("pid", 0);
+        request = nlohmann::json::parse(config_json).get<rs::http::LaunchRequest>();
     } catch (...) {
         return 0;
     }
+
+    auto result = rs::http::LaunchRenderStream(
+        host, static_cast<uint16_t>(port), request);
+    if (!result) return 0;
+    return result->pid;
 }
 
 int RenderStreamClient::KillUnrealEditor(const char* host, int port, int pid) {
-    nlohmann::json body = {{"pid", pid}};
-    auto res = MakeClient(host, port)
-        .Post("/api/unreal/kill", body.dump(), "application/json");
-    if (!res || res->status != 200)
-        return 0;
-    try {
-        return nlohmann::json::parse(res->body).value("success", false) ? 1 : 0;
-    } catch (...) {
-        return 0;
-    }
+    if (!ValidEndpoint(host, port)) return 0;
+
+    auto result = rs::http::KillUnreal(
+        host, static_cast<uint16_t>(port), pid);
+    if (!result) return 0;
+    return result->success ? 1 : 0;
 }
 
 // ============================================================

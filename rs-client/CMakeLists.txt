@@ -13,6 +13,7 @@ target_link_libraries(ndisplay_gen INTERFACE nlohmann_json::nlohmann_json)
 add_library(rs_client SHARED
     client.cpp
     finder.cpp
+    http.cpp
 )
 target_include_directories(rs_client PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -64,8 +65,23 @@ if(BUILD_TESTING)
         nlohmann_json::nlohmann_json
         asio::asio
     )
+    add_executable(http_test
+        test/http_test.cpp
+        http.cpp
+    )
+    target_include_directories(http_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_SOURCE_DIR}/common
+    )
+    target_link_libraries(http_test PRIVATE
+        Catch2::Catch2WithMain
+        nlohmann_json::nlohmann_json
+        httplib::httplib
+    )
     if(MSVC)
         target_link_libraries(finder_test PRIVATE ws2_32)
+        target_link_libraries(http_test PRIVATE ws2_32)
     endif()
     catch_discover_tests(finder_test)
+    catch_discover_tests(http_test)
 endif()

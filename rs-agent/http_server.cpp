@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <vector>
 
 #include <winsock2.h>
 #include <Windows.h>
@@ -91,115 +92,110 @@ void HttpServer::RegisterRoutes(router_t& router) {
     };
 
     // GET /api/health
-    router.http_get("/api/health",
+    router.http_get(rs::http::kHealthPath,
         [](const request_handle_t& req, router::route_params_t) {
-            return json_response(req, "{\"status\":\"ok\"}");
+            const rs::http::HealthResponse health{"ok"};
+            return json_response(req, nlohmann::json(health).dump());
         });
 
     // GET /api/node/info
-    router.http_get("/api/node/info",
+    router.http_get(rs::http::kNodeInfoPath,
         [](const request_handle_t& req, router::route_params_t) {
-            nlohmann::json j;
+            rs::http::NodeInfo info;
 
             wchar_t hostname[256]{};
             DWORD len = 256;
             GetComputerNameW(hostname, &len);
-            j["hostname"] = rs::utils::wstring_to_utf8(hostname);
+            info.hostname = rs::utils::wstring_to_utf8(hostname);
 
-            j["virtual_screen"]["x"] = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            j["virtual_screen"]["y"] = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            j["virtual_screen"]["w"] = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-            j["virtual_screen"]["h"] = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            info.virtual_screen.x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            info.virtual_screen.y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            info.virtual_screen.w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            info.virtual_screen.h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
 
-            nlohmann::json displays = nlohmann::json::array();
             EnumDisplayMonitors(nullptr, nullptr,
                 [](HMONITOR hMon, HDC, LPRECT, LPARAM lParam) -> BOOL {
-                    auto* arr = reinterpret_cast<nlohmann::json*>(lParam);
+                    auto* displays = reinterpret_cast<std::vector<rs::http::DisplayInfo>*>(lParam);
                     MONITORINFOEXW mi{sizeof(mi)};
                     GetMonitorInfoW(hMon, &mi);
-                    nlohmann::json d;
-                    d["index"] = arr->size();
-                    d["x"] = mi.rcMonitor.left;
-                    d["y"] = mi.rcMonitor.top;
-                    d["w"] = mi.rcMonitor.right - mi.rcMonitor.left;
-                    d["h"] = mi.rcMonitor.bottom - mi.rcMonitor.top;
-                    d["primary"] = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
-                    d["name"] = rs::utils::wstring_to_utf8(mi.szDevice);
-                    arr->push_back(d);
+                    rs::http::DisplayInfo d;
+                    d.index = static_cast<int>(displays->size());
+                    d.x = mi.rcMonitor.left;
+                    d.y = mi.rcMonitor.top;
+                    d.w = mi.rcMonitor.right - mi.rcMonitor.left;
+                    d.h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+                    d.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+                    d.name = rs::utils::wstring_to_utf8(mi.szDevice);
+                    displays->push_back(std::move(d));
                     return TRUE;
                 },
-                reinterpret_cast<LPARAM>(&displays));
-            j["displays"] = displays;
+                reinterpret_cast<LPARAM>(&info.displays));
 
-            return json_response(req, j.dump());
+            return json_response(req, nlohmann::json(info).dump());
         });
 
     // GET /api/unreal/list
-    router.http_get("/api/unreal/list",
+    router.http_get(rs::http::kUnrealListPath,
         [this](const request_handle_t& req, router::route_params_t) {
             auto pids = pm_.List();
-            nlohmann::json arr = nlohmann::json::array();
+            std::vector<rs::http::ProcessInfo> processes;
+            processes.reserve(pids.size());
             for (DWORD pid : pids)
-                arr.push_back({{"pid", pid}});
-            return json_response(req, arr.dump());
+                processes.push_back(rs::http::ProcessInfo{static_cast<int>(pid)});
+            return json_response(req, nlohmann::json(processes).dump());
         });
 
     // POST /api/unreal/kill
-    router.http_post("/api/unreal/kill",
+    router.http_post(rs::http::kUnrealKillPath,
         [this](const request_handle_t& req, router::route_params_t) {
             try {
                 auto j = nlohmann::json::parse(req->body());
-                DWORD pid = j.value("pid", 0u);
-                if (pid == 0) {
+                const auto kill = j.get<rs::http::KillRequest>();
+                if (kill.pid == 0) {
                     return json_response(req, nlohmann::json{{"error", "field 'pid' is required"}}.dump());
                 }
 
-                if (!pm_.Kill(pid)) {
+                if (!pm_.Kill(static_cast<DWORD>(kill.pid))) {
                     return json_response(req, nlohmann::json{{"error", "not found or not tracked"}}.dump());
                 }
 
-                return json_response(req, nlohmann::json{{"success", true}}.dump());
+                return json_response(req, nlohmann::json(rs::http::KillResponse{true}).dump());
             } catch (...) {
                 return json_response(req, nlohmann::json{{"error", "invalid JSON body"}}.dump());
             }
         });
 
     // GET /api/unreal/status
-    router.http_get("/api/unreal/status",
+    router.http_get(rs::http::kUnrealStatusPath,
         [this](const request_handle_t& req, router::route_params_t) {
             auto pids = pm_.List();
-            nlohmann::json j;
-            j["pipe_connected_at"] = ps_.LastConnectTime();
+            rs::http::SessionStatus status;
+            status.pipe_connected_at = ps_.LastConnectTime();
 
             if (pids.empty()) {
-                j["state"] = "idle";
-                j["pid"] = 0;
-                j["launched_at"] = 0;
+                status.state = "idle";
+                status.pid = 0;
+                status.launched_at = 0;
                 if (pm_.LastExitCode()) {
-                    j["exit_code"] = *pm_.LastExitCode();
-                    j["exited_at"] = pm_.LastExitTimeMs();
+                    status.exit_code = *pm_.LastExitCode();
+                    status.exited_at = pm_.LastExitTimeMs();
                 } else {
-                    j["exit_code"] = nullptr;
-                    j["exited_at"] = 0;
+                    status.exit_code.reset();
+                    status.exited_at = 0;
                 }
             } else {
-                j["pid"] = pids[0];
-                j["launched_at"] = pm_.GetLaunchTimeMs(pids[0]);
-
-                if (ps_.LastConnectTime() > 0) {
-                    j["state"] = "running";
-                } else {
-                    j["state"] = "launching";
-                }
-                j["exit_code"] = nullptr;
-                j["exited_at"] = 0;
+                status.pid = static_cast<int>(pids[0]);
+                status.launched_at = pm_.GetLaunchTimeMs(pids[0]);
+                status.state = ps_.LastConnectTime() > 0 ? "running" : "launching";
+                status.exit_code.reset();
+                status.exited_at = 0;
             }
 
-            return json_response(req, j.dump());
+            return json_response(req, nlohmann::json(status).dump());
         });
 
     // GET /api/renderstream/schema
-    router.http_get("/api/renderstream/schema",
+    router.http_get(rs::http::kRenderStreamSchemaPath,
         [](const request_handle_t& req, router::route_params_t) {
             // Parse project from query string
             const auto& target = req->header().request_target();
@@ -240,60 +236,17 @@ void HttpServer::RegisterRoutes(router_t& router) {
                 return json_response(req, nlohmann::json{{"error", "schema not found"}}.dump());
             }
 
-            nlohmann::json j;
-            j["channels"] = schema->channels;
-            nlohmann::json scenes = nlohmann::json::array();
-            for (const auto& s : schema->scenes) {
-                nlohmann::json sc;
-                sc["name"] = s.name;
-                sc["hash"] = s.hash;
-                nlohmann::json params = nlohmann::json::array();
-                for (const auto& p : s.parameters) {
-                    nlohmann::json jp;
-                    jp["key"]         = p.key;
-                    jp["displayName"] = p.display_name;
-                    jp["group"]       = p.group;
-                    jp["type"]        = static_cast<uint32_t>(p.type);
-                    jp["flags"]       = p.flags;
-                    jp["dmxOffset"]   = p.dmx_offset;
-                    jp["dmxType"]     = static_cast<uint32_t>(p.dmx);
-                    if (p.type == rs::param_type::number || p.type == rs::param_type::event) {
-                        if (auto* num = std::get_if<rs::number_defaults>(&p.defaults)) {
-                            jp["min"] = num->min;
-                            jp["max"] = num->max;
-                            jp["step"] = num->step;
-                            jp["defaultValue"] = num->default_value;
-                        }
-                    } else if (p.type == rs::param_type::text) {
-                        if (auto* txt = std::get_if<rs::text_defaults>(&p.defaults)) {
-                            jp["defaultValue"] = txt->default_value;
-                        }
-                    }
-                    if (!p.options.empty()) {
-                        jp["options"] = p.options;
-                    }
-                    params.push_back(std::move(jp));
-                }
-                sc["parameters"] = std::move(params);
-                scenes.push_back(std::move(sc));
-            }
-            j["scenes"] = scenes;
-
-            return json_response(req, j.dump());
+            return json_response(req, nlohmann::json(*schema).dump());
         });
 
     // POST /api/renderstream/launch
-    router.http_post("/api/renderstream/launch",
+    router.http_post(rs::http::kRenderStreamLaunchPath,
         [this](const request_handle_t& req, router::route_params_t) {
             try {
                 auto j = nlohmann::json::parse(req->body());
+                const auto launch = j.get<rs::http::LaunchRequest>();
 
-                std::string engine_exe = j.value("engine_exe", "");
-                std::string project = j.value("project", "");
-                std::string map = j.value("map", "");
-                std::string node_name = j.value("node_name", "");
-
-                if (engine_exe.empty() || project.empty() || map.empty()) {
+                if (launch.engine_exe.empty() || launch.project.empty() || launch.map.empty()) {
                     return json_response(req, nlohmann::json{{"error", "engine_exe, project, map are required"}}.dump());
                 }
 
@@ -306,39 +259,39 @@ void HttpServer::RegisterRoutes(router_t& router) {
                 }
 
                 // Atomically set pipe data BEFORE launching UE
-                ps_.SetStreamData(nlohmann::json{{"streams", j.value("streams", nlohmann::json::array())}}.dump());
+                ps_.SetStreamData(nlohmann::json{{"streams", launch.streams}}.dump());
                 spdlog::info("launch: pipe data set");
 
                 // Write ndisplay config
-                if (j.contains("ndisplay") && !j["ndisplay"].is_null()) {
+                if (!launch.ndisplay.is_null()) {
                     wchar_t local_appdata[MAX_PATH]{};
                     if (GetEnvironmentVariableW(L"LOCALAPPDATA", local_appdata, MAX_PATH) == 0)
                         wcscpy_s(local_appdata, L"C:\\Users\\Default\\AppData\\Local");
                     auto tmp = std::filesystem::path(local_appdata) / L"rs-agent";
                     std::filesystem::create_directories(tmp);
-                    auto ndisplay_path = tmp / rs::utils::utf8_to_wstring(node_name + ".ndisplay");
+                    auto ndisplay_path = tmp / rs::utils::utf8_to_wstring(launch.node_name + ".ndisplay");
                     std::ofstream of(ndisplay_path);
-                    of << j["ndisplay"].dump(1, '\t');
+                    of << launch.ndisplay.dump(1, '\t');
                     spdlog::info("launch: wrote ndisplay config to {}", ndisplay_path.string());
                 }
 
                 // Build UE command line arguments
-                std::wstring engine_exe_w = rs::utils::utf8_to_wstring(engine_exe);
-                std::wstring project_w = rs::utils::utf8_to_wstring(project);
+                std::wstring engine_exe_w = rs::utils::utf8_to_wstring(launch.engine_exe);
+                std::wstring project_w = rs::utils::utf8_to_wstring(launch.project);
 
                 wchar_t local_appdata[MAX_PATH]{};
                 if (GetEnvironmentVariableW(L"LOCALAPPDATA", local_appdata, MAX_PATH) == 0)
                     wcscpy_s(local_appdata, L"C:\\Users\\Default\\AppData\\Local");
                 auto ndisplay_path = std::filesystem::path(local_appdata) / L"rs-agent" /
-                    rs::utils::utf8_to_wstring(node_name + ".ndisplay");
+                    rs::utils::utf8_to_wstring(launch.node_name + ".ndisplay");
 
                 std::wstring args;
                 args += L"\"" + project_w + L"\"";
-                args += L" " + rs::utils::utf8_to_wstring(map);
+                args += L" " + rs::utils::utf8_to_wstring(launch.map);
                 args += L" -game -log -dc_cluster"
                         L" -NOSCREENMESSAGES -nohmd -dc_dev_mono -forceres";
                 args += L" -ExecCmds=\"r.SceneColorFormat 4\"";
-                args += L" -dc_node=" + rs::utils::utf8_to_wstring(node_name);
+                args += L" -dc_node=" + rs::utils::utf8_to_wstring(launch.node_name);
                 args += L" -dc_cfg=\"" + ndisplay_path.wstring() + L"\"";
                 args += L" -ini:Engine:[/Script/Engine.Engine]:GameViewportClientClassName=/Script/RenderStream.RenderStreamViewportClient";
 
@@ -346,12 +299,12 @@ void HttpServer::RegisterRoutes(router_t& router) {
 
                 if (pid != 0) {
                     spdlog::info("UE launched: pid={}", pid);
-                    return json_response(req, nlohmann::json{{"pid", pid}}.dump());
+                    return json_response(req, nlohmann::json(rs::http::LaunchResponse{static_cast<int>(pid)}).dump());
                 } else {
                     ps_.SetStreamData("{\"streams\":[]}");  // roll back
                     return json_response(req, nlohmann::json{{"error", "failed to start UE"}}.dump());
                 }
-            } catch (const nlohmann::json::parse_error&) {
+            } catch (const nlohmann::json::exception&) {
                 return json_response(req, nlohmann::json{{"error", "invalid JSON body"}}.dump());
             }
         });
