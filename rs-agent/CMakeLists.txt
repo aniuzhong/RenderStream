@@ -49,6 +49,7 @@ target_link_libraries(rs-agent PRIVATE
 if(BUILD_TESTING)
     add_library(rs_agent_test_common INTERFACE)
     target_include_directories(rs_agent_test_common INTERFACE . ${CMAKE_SOURCE_DIR}/common)
+    target_compile_definitions(rs_agent_test_common INTERFACE NOMINMAX)
     target_link_libraries(rs_agent_test_common INTERFACE
         nlohmann_json::nlohmann_json
     )

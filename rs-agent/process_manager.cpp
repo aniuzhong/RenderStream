@@ -8,18 +8,12 @@
 
 #include <nlohmann/json.hpp>
 
-namespace {
-int64_t NowMs() {
-    using namespace std::chrono;
-    return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
-}
+#include "utils/system.h"
 
+namespace {
 void SaveLastExit(DWORD pid, DWORD exit_code, int64_t exit_time_ms) {
     try {
-        wchar_t local_appdata[MAX_PATH]{};
-        if (GetEnvironmentVariableW(L"LOCALAPPDATA", local_appdata, MAX_PATH) == 0)
-            return;
-        auto dir = std::filesystem::path(local_appdata) / L"rs-agent";
+        auto dir = rs::utils::AgentDataDir();
         std::filesystem::create_directories(dir);
         auto path = dir / L"last_exit.json";
 
@@ -42,10 +36,6 @@ ProcessManager::ProcessManager(asio::io_context& io)
 
 ProcessManager::~ProcessManager() {
     StopPolling();
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (auto& p : processes_)
-        if (p.handle)
-            CloseHandle(p.handle);
 }
 
 void ProcessManager::StartPolling(std::chrono::milliseconds interval) {
@@ -82,7 +72,9 @@ DWORD ProcessManager::Launch(const std::wstring& exe_path, const std::wstring& a
         return 0;
     }
 
-    CloseHandle(pi.hThread);
+    UniqueHandle thread_handle(pi.hThread);
+    UniqueHandle process_handle(pi.hProcess);
+    const DWORD pid = pi.dwProcessId;
 
     std::lock_guard<std::mutex> lock(mutex_);
     // Clear last-exited info when a new process starts
@@ -90,8 +82,9 @@ DWORD ProcessManager::Launch(const std::wstring& exe_path, const std::wstring& a
     last_exit_code_.reset();
     last_exit_time_ms_ = 0;
 
-    processes_.push_back({pi.dwProcessId, pi.hProcess, NowMs()});
-    return pi.dwProcessId;
+    processes_.push_back(TrackedProcess{
+        pid, std::move(process_handle), rs::utils::NowMs()});
+    return pid;
 }
 
 bool ProcessManager::Kill(DWORD pid) {
@@ -101,16 +94,15 @@ bool ProcessManager::Kill(DWORD pid) {
     if (it == processes_.end())
         return false;
 
-    TerminateProcess(it->handle, 1);
-    WaitForSingleObject(it->handle, 5000);
+    TerminateProcess(it->handle.Get(), 1);
+    WaitForSingleObject(it->handle.Get(), 5000);
 
     DWORD exit_code = 0;
-    GetExitCodeProcess(it->handle, &exit_code);
+    GetExitCodeProcess(it->handle.Get(), &exit_code);
     last_exited_pid_ = it->pid;
     last_exit_code_ = exit_code;
-    last_exit_time_ms_ = NowMs();
+    last_exit_time_ms_ = rs::utils::NowMs();
     SaveLastExit(it->pid, exit_code, last_exit_time_ms_);
-    CloseHandle(it->handle);
     processes_.erase(it);
     return true;
 }
@@ -171,16 +163,15 @@ void ProcessManager::OnPoll(const std::error_code& ec) {
         std::lock_guard<std::mutex> lock(mutex_);
         auto it = processes_.begin();
         while (it != processes_.end()) {
-            if (WaitForSingleObject(it->handle, 0) == WAIT_OBJECT_0) {
+            if (WaitForSingleObject(it->handle.Get(), 0) == WAIT_OBJECT_0) {
                 DWORD exit_code = 0;
-                GetExitCodeProcess(it->handle, &exit_code);
+                GetExitCodeProcess(it->handle.Get(), &exit_code);
 
                 last_exited_pid_ = it->pid;
                 last_exit_code_ = exit_code;
-                last_exit_time_ms_ = NowMs();
+                last_exit_time_ms_ = rs::utils::NowMs();
                 SaveLastExit(it->pid, exit_code, last_exit_time_ms_);
 
-                CloseHandle(it->handle);
                 it = processes_.erase(it);
             } else {
                 ++it;

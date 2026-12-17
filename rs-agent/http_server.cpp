@@ -1,11 +1,9 @@
 #include "http_server.h"
 
-#include <cctype>
-
-#include <chrono>
 #include <filesystem>
 #include <fstream>
-#include <sstream>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <winsock2.h>
@@ -19,33 +17,23 @@
 #include "renderstream.hpp"
 
 #include "utils/encoding.h"
-
-using namespace std::chrono_literals;
+#include "utils/system.h"
 
 namespace {
 
-std::string UrlDecode(const std::string& src) {
-    std::string result;
-    result.reserve(src.size());
-    for (size_t i = 0; i < src.size(); ++i) {
-        if (src[i] == '%' && i + 2 < src.size() &&
-            std::isxdigit(static_cast<unsigned char>(src[i + 1])) &&
-            std::isxdigit(static_cast<unsigned char>(src[i + 2]))) {
-            auto hex = [](char c) -> int {
-                if (c >= '0' && c <= '9') return c - '0';
-                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-                return 0;
-            };
-            result += static_cast<char>((hex(src[i + 1]) << 4) | hex(src[i + 2]));
-            i += 2;
-        } else if (src[i] == '+') {
-            result += ' ';
-        } else {
-            result += src[i];
-        }
-    }
-    return result;
+using request_handle_t = restinio::request_handle_t;
+
+template <typename T>
+auto json_response(const request_handle_t& req, const T& value) {
+    auto body = nlohmann::json(value).dump();
+    return req->create_response()
+        .append_header(restinio::http_field::content_type, "application/json")
+        .set_body(std::move(body))
+        .done();
+}
+
+auto json_error(const request_handle_t& req, std::string_view message) {
+    return json_response(req, nlohmann::json{{"error", std::string{message}}});
 }
 
 }  // namespace
@@ -83,19 +71,11 @@ void HttpServer::Close() {
 void HttpServer::RegisterRoutes(router_t& router) {
     using namespace restinio;
 
-    // Helper: create a JSON response with proper Content-Type
-    static const auto json_response = [](const request_handle_t& req, std::string body) {
-        return req->create_response()
-            .append_header(http_field::content_type, "application/json")
-            .set_body(std::move(body))
-            .done();
-    };
-
     // GET /api/health
     router.http_get(rs::http::kHealthPath,
         [](const request_handle_t& req, router::route_params_t) {
             const rs::http::HealthResponse health{"ok"};
-            return json_response(req, nlohmann::json(health).dump());
+            return json_response(req, health);
         });
 
     // GET /api/node/info
@@ -103,10 +83,7 @@ void HttpServer::RegisterRoutes(router_t& router) {
         [](const request_handle_t& req, router::route_params_t) {
             rs::http::NodeInfo info;
 
-            wchar_t hostname[256]{};
-            DWORD len = 256;
-            GetComputerNameW(hostname, &len);
-            info.hostname = rs::utils::wstring_to_utf8(hostname);
+            info.hostname = rs::utils::HostnameUtf8();
 
             info.virtual_screen.x = GetSystemMetrics(SM_XVIRTUALSCREEN);
             info.virtual_screen.y = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -131,7 +108,7 @@ void HttpServer::RegisterRoutes(router_t& router) {
                 },
                 reinterpret_cast<LPARAM>(&info.displays));
 
-            return json_response(req, nlohmann::json(info).dump());
+            return json_response(req, info);
         });
 
     // GET /api/unreal/list
@@ -142,7 +119,7 @@ void HttpServer::RegisterRoutes(router_t& router) {
             processes.reserve(pids.size());
             for (DWORD pid : pids)
                 processes.push_back(rs::http::ProcessInfo{static_cast<int>(pid)});
-            return json_response(req, nlohmann::json(processes).dump());
+            return json_response(req, processes);
         });
 
     // POST /api/unreal/kill
@@ -152,16 +129,16 @@ void HttpServer::RegisterRoutes(router_t& router) {
                 auto j = nlohmann::json::parse(req->body());
                 const auto kill = j.get<rs::http::KillRequest>();
                 if (kill.pid == 0) {
-                    return json_response(req, nlohmann::json{{"error", "field 'pid' is required"}}.dump());
+                    return json_error(req, "field 'pid' is required");
                 }
 
                 if (!pm_.Kill(static_cast<DWORD>(kill.pid))) {
-                    return json_response(req, nlohmann::json{{"error", "not found or not tracked"}}.dump());
+                    return json_error(req, "not found or not tracked");
                 }
 
-                return json_response(req, nlohmann::json(rs::http::KillResponse{true}).dump());
+                return json_response(req, rs::http::KillResponse{true});
             } catch (...) {
-                return json_response(req, nlohmann::json{{"error", "invalid JSON body"}}.dump());
+                return json_error(req, "invalid JSON body");
             }
         });
 
@@ -191,52 +168,35 @@ void HttpServer::RegisterRoutes(router_t& router) {
                 status.exited_at = 0;
             }
 
-            return json_response(req, nlohmann::json(status).dump());
+            return json_response(req, status);
         });
 
     // GET /api/renderstream/schema
     router.http_get(rs::http::kRenderStreamSchemaPath,
         [](const request_handle_t& req, router::route_params_t) {
-            // Parse project from query string
-            const auto& target = req->header().request_target();
-            auto qpos = target.find('?');
-            if (qpos == std::string::npos) {
-                return json_response(req, nlohmann::json{{"error", "'project' query param required"}}.dump());
+            auto params = restinio::try_parse_query<
+                restinio::parse_query_traits::restinio_defaults>(
+                req->header().query());
+            if (!params) {
+                return json_error(req, "'project' query param required");
             }
 
-            std::string query = target.substr(qpos + 1);
-            std::string project;
-            // Simple query string parsing
-            std::istringstream qs(query);
-            std::string pair;
-            while (std::getline(qs, pair, '&')) {
-                auto eq = pair.find('=');
-                if (eq != std::string::npos) {
-                    std::string key = pair.substr(0, eq);
-                    std::string val = pair.substr(eq + 1);
-                    if (key == "project") {
-                        project = val;
-                        break;
-                    }
-                }
+            auto project_param = params->get_param("project");
+            if (!project_param || project_param->empty()) {
+                return json_error(req, "'project' query param required");
             }
-
-            if (project.empty()) {
-                return json_response(req, nlohmann::json{{"error", "'project' query param required"}}.dump());
-            }
-
-            // URL-decode the project path (handles %20 etc.)
-            project = UrlDecode(project);
+            std::string project{*project_param};
 
             spdlog::info("schema: project={}", project);
 
-            auto sp = rs::schema_path(project);
+            auto sp = rs::schema_path(std::filesystem::path{
+                rs::utils::utf8_to_wstring(project)});
             auto schema = rs::load_schema_file(sp);
             if (!schema) {
-                return json_response(req, nlohmann::json{{"error", "schema not found"}}.dump());
+                return json_error(req, "schema not found");
             }
 
-            return json_response(req, nlohmann::json(*schema).dump());
+            return json_response(req, *schema);
         });
 
     // POST /api/renderstream/launch
@@ -247,7 +207,7 @@ void HttpServer::RegisterRoutes(router_t& router) {
                 const auto launch = j.get<rs::http::LaunchRequest>();
 
                 if (launch.engine_exe.empty() || launch.project.empty() || launch.map.empty()) {
-                    return json_response(req, nlohmann::json{{"error", "engine_exe, project, map are required"}}.dump());
+                    return json_error(req, "engine_exe, project, map are required");
                 }
 
                 // Session guard: only one UE session at a time
@@ -255,21 +215,20 @@ void HttpServer::RegisterRoutes(router_t& router) {
                     return json_response(req, nlohmann::json{
                         {"error", "session already active"},
                         {"pid", pids[0]}
-                    }.dump());
+                    });
                 }
 
                 // Atomically set pipe data BEFORE launching UE
                 ps_.SetStreamData(nlohmann::json{{"streams", launch.streams}}.dump());
                 spdlog::info("launch: pipe data set");
 
+                const auto data_dir = rs::utils::AgentDataDir();
+                const auto ndisplay_path = data_dir /
+                    rs::utils::utf8_to_wstring(launch.node_name + ".ndisplay");
+
                 // Write ndisplay config
                 if (!launch.ndisplay.is_null()) {
-                    wchar_t local_appdata[MAX_PATH]{};
-                    if (GetEnvironmentVariableW(L"LOCALAPPDATA", local_appdata, MAX_PATH) == 0)
-                        wcscpy_s(local_appdata, L"C:\\Users\\Default\\AppData\\Local");
-                    auto tmp = std::filesystem::path(local_appdata) / L"rs-agent";
-                    std::filesystem::create_directories(tmp);
-                    auto ndisplay_path = tmp / rs::utils::utf8_to_wstring(launch.node_name + ".ndisplay");
+                    std::filesystem::create_directories(data_dir);
                     std::ofstream of(ndisplay_path);
                     of << launch.ndisplay.dump(1, '\t');
                     spdlog::info("launch: wrote ndisplay config to {}", ndisplay_path.string());
@@ -278,12 +237,6 @@ void HttpServer::RegisterRoutes(router_t& router) {
                 // Build UE command line arguments
                 std::wstring engine_exe_w = rs::utils::utf8_to_wstring(launch.engine_exe);
                 std::wstring project_w = rs::utils::utf8_to_wstring(launch.project);
-
-                wchar_t local_appdata[MAX_PATH]{};
-                if (GetEnvironmentVariableW(L"LOCALAPPDATA", local_appdata, MAX_PATH) == 0)
-                    wcscpy_s(local_appdata, L"C:\\Users\\Default\\AppData\\Local");
-                auto ndisplay_path = std::filesystem::path(local_appdata) / L"rs-agent" /
-                    rs::utils::utf8_to_wstring(launch.node_name + ".ndisplay");
 
                 std::wstring args;
                 args += L"\"" + project_w + L"\"";
@@ -299,13 +252,13 @@ void HttpServer::RegisterRoutes(router_t& router) {
 
                 if (pid != 0) {
                     spdlog::info("UE launched: pid={}", pid);
-                    return json_response(req, nlohmann::json(rs::http::LaunchResponse{static_cast<int>(pid)}).dump());
+                    return json_response(req, rs::http::LaunchResponse{static_cast<int>(pid)});
                 } else {
                     ps_.SetStreamData("{\"streams\":[]}");  // roll back
-                    return json_response(req, nlohmann::json{{"error", "failed to start UE"}}.dump());
+                    return json_error(req, "failed to start UE");
                 }
             } catch (const nlohmann::json::exception&) {
-                return json_response(req, nlohmann::json{{"error", "invalid JSON body"}}.dump());
+                return json_error(req, "invalid JSON body");
             }
         });
 }

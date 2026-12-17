@@ -1,10 +1,10 @@
 #pragma once
 
-#include <atomic>
-#include <chrono>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <system_error>
 
 #include <winsock2.h>
 #include <Windows.h>
@@ -22,24 +22,21 @@ public:
     void Stop();
     void SetStreamData(std::string json);
 
-    bool Running() const { return running_; }
+    bool Running() const;
 
     // Unix timestamp (ms) of last client connect, 0 if never in this session.
-    int64_t LastConnectTime() const { return last_connect_ms_.load(); }
+    int64_t LastConnectTime() const;
 
 private:
-    void BeginAccept();
-    void OnAcceptComplete(const std::error_code& ec);
+    struct State;
 
-    asio::io_context& io_;
-    std::atomic<bool> running_{false};
+    static void BeginAccept(const std::shared_ptr<State>& state, uint64_t generation);
+    static void ScheduleRetry(const std::shared_ptr<State>& state, uint64_t generation);
+    static void OnAcceptComplete(const std::shared_ptr<State>& state, uint64_t generation,
+                                 const std::error_code& ec);
+    static void StartWrite(const std::shared_ptr<State>& state, HANDLE pipe);
+    static void ResetAccept(const std::shared_ptr<State>& state);
 
-    std::mutex data_mutex_;
-    std::string current_data_;
-    std::atomic<int64_t> last_connect_ms_{0};
-
-    // Current accept cycle state
-    HANDLE accept_pipe_ = nullptr;
-    OVERLAPPED accept_ov_{};
-    std::unique_ptr<asio::windows::object_handle> accept_event_;
+    std::mutex lifecycle_mutex_;
+    std::shared_ptr<State> state_;
 };

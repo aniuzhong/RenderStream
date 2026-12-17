@@ -1,12 +1,15 @@
 #include <cstdio>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include <winsock2.h>
 #include <Windows.h>
 #include <shellapi.h>
+#include <wrl/wrappers/corewrappers.h>
 
 #include <asio.hpp>
 #include <spdlog/spdlog.h>
@@ -18,7 +21,7 @@
 #include "pipe_server.h"
 #include "process_manager.h"
 #include "renderstream.hpp"
-#include "utils/encoding.h"
+#include "utils/system.h"
 
 #define WM_TRAYICON (WM_APP + 1)
 
@@ -33,18 +36,19 @@ NOTIFYICONDATAW g_nid = {};
 // Shared between tray thread and worker thread
 std::atomic<bool> g_quit_requested{false};
 
-HANDLE g_instance_mutex = nullptr;
+std::optional<Microsoft::WRL::Wrappers::Mutex> g_instance_mutex;
 
 bool IsAlreadyRunning() {
-    g_instance_mutex = CreateMutexW(nullptr, TRUE, kMutexName);
-    if (!g_instance_mutex) return false;
-    bool exists = (GetLastError() == ERROR_ALREADY_EXISTS);
-    if (exists) {
-        CloseHandle(g_instance_mutex);
-        g_instance_mutex = nullptr;
-    }
-    // If !exists, we own the mutex - keep it alive for our lifetime
-    return exists;
+    HANDLE handle = CreateMutexW(nullptr, TRUE, kMutexName);
+    if (!handle) return false;
+
+    const bool exists = (GetLastError() == ERROR_ALREADY_EXISTS);
+    Microsoft::WRL::Wrappers::Mutex mutex(handle);
+    if (exists) return true;  // Local wrapper closes the duplicate handle.
+
+    // We own the mutex - keep it alive for our lifetime.
+    g_instance_mutex.emplace(std::move(mutex));
+    return false;
 }
 
 std::wstring ExePath() {
@@ -144,10 +148,7 @@ void RunServer() {
     ps.Start();
     pm.StartPolling(std::chrono::seconds(2));
 
-    wchar_t hostname[256]{};
-    DWORD len = 256;
-    GetComputerNameW(hostname, &len);
-    announcer.Start(kPort, rs::utils::wstring_to_utf8(hostname), R"(["unreal"])");
+    announcer.Start(kPort, rs::utils::HostnameUtf8(), R"(["unreal"])");
 
     asio::post(io, [&] { http.Open(); });
 

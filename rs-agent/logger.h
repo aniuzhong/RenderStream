@@ -4,21 +4,15 @@
 #include <memory>
 #include <string>
 
+#include "utils/system.h"
+
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/rotating_file_sink.h>
 
 namespace rs::server {
 
 inline void InitLogger() {
-    std::filesystem::path log_dir;
-    const wchar_t* local_appdata = nullptr;
-    if (_wdupenv_s((wchar_t**)&local_appdata, nullptr, L"LOCALAPPDATA") == 0 && local_appdata) {
-        log_dir = std::filesystem::path(local_appdata) / L"rs-agent" / L"logs";
-        free((void*)local_appdata);
-    } else {
-        log_dir = std::filesystem::temp_directory_path() / L"rs-agent" / L"logs";
-    }
-
+    auto log_dir = rs::utils::AgentDataDir() / L"logs";
     std::filesystem::create_directories(log_dir);
 
     auto log_path = (log_dir / L"rs-agent.log").string();

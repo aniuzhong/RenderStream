@@ -95,6 +95,7 @@ TEST_CASE("Empty data serves valid streams JSON") {
 
     REQUIRE(!received.empty());
     REQUIRE(received.find("streams") != std::string::npos);
+    REQUIRE(received.find('\0') == std::string::npos);
 }
 
 TEST_CASE("Stop terminates accept loop") {

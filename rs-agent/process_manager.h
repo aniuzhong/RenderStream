@@ -10,6 +10,7 @@
 
 #include <winsock2.h>
 #include <Windows.h>
+#include <wrl/wrappers/corewrappers.h>
 
 #include <asio.hpp>
 
@@ -39,10 +40,13 @@ public:
     int64_t LastExitTimeMs() const { return last_exit_time_ms_; }
 
 private:
+    using UniqueHandle = Microsoft::WRL::Wrappers::HandleT<
+        Microsoft::WRL::Wrappers::HandleTraits::HANDLENullTraits>;
+
     struct TrackedProcess {
-        DWORD pid = 0;
-        HANDLE handle = nullptr;
-        int64_t launch_time_ms = 0;
+        DWORD        pid = 0;
+        UniqueHandle handle;
+        int64_t      launch_time_ms = 0;
     };
 
     void OnPoll(const std::error_code& ec);
