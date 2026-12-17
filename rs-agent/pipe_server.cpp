@@ -14,11 +14,10 @@
 
 #include <spdlog/spdlog.h>
 
+#include "renderstream.hpp"
 #include "utils/system.h"
 
 namespace {
-constexpr const wchar_t* kPipeName = L"\\\\.\\pipe\\rs_streams";
-
 using Microsoft::WRL::Wrappers::Event;
 using Microsoft::WRL::Wrappers::FileHandle;
 }  // namespace
@@ -134,7 +133,7 @@ void PipeServer::BeginAccept(const std::shared_ptr<State>& state, uint64_t gener
     ResetAccept(state);
 
     FileHandle pipe(CreateNamedPipeW(
-        kPipeName,
+        rs::kStreamsPipeName,
         PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE,
         PIPE_UNLIMITED_INSTANCES,

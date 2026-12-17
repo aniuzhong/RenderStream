@@ -21,7 +21,7 @@ const std::vector<stream_description>& Streams() {
 bool LoadStreamsFromRemote() {
     std::string json_str;
     {
-        Microsoft::WRL::Wrappers::FileHandle pipe(CreateFileW(L"\\\\.\\pipe\\rs_streams",
+        Microsoft::WRL::Wrappers::FileHandle pipe(CreateFileW(kStreamsPipeName,
                                                               GENERIC_READ,
                                                               0,
                                                               nullptr,

@@ -852,6 +852,12 @@ inline void from_json(const nlohmann::json& j, Request& r) {
 }
 
 // ============================================================
+// Streams named pipe (rs-agent -> rs-dll)
+// ============================================================
+
+inline constexpr wchar_t kStreamsPipeName[] = L"\\\\.\\pipe\\rs_streams";
+
+// ============================================================
 // Discovery protocol - Announcement
 // ============================================================
 

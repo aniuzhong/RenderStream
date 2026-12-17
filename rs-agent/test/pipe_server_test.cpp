@@ -11,6 +11,8 @@
 #include <asio.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "renderstream.hpp"
+
 using namespace std::chrono_literals;
 
 namespace {
@@ -28,7 +30,7 @@ struct IoRunner {
 std::string ReadFromPipe() {
     // Retry: the pipe server thread may not have created the pipe yet
     for (int retry = 0; retry < 30; ++retry) {
-        HANDLE h = CreateFileA(R"(\\.\pipe\rs_streams)", GENERIC_READ, 0, nullptr,
+        HANDLE h = CreateFileW(rs::kStreamsPipeName, GENERIC_READ, 0, nullptr,
                                OPEN_EXISTING, 0, nullptr);
         if (h != INVALID_HANDLE_VALUE) {
             char buf[4096] = {};
