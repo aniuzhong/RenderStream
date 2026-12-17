@@ -113,6 +113,9 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_SOURCE_DIR}/common
     )
+    # UnrealCluster.cpp is compiled directly into this test executable, so its
+    # exported API must be defined with dllexport (not dllimport) on MSVC.
+    target_compile_definitions(UnrealCluster_test PRIVATE RENDER_STREAM_CLIENT_EXPORTS)
     target_link_libraries(UnrealCluster_test PRIVATE
         Catch2::Catch2WithMain
         nlohmann_json::nlohmann_json
