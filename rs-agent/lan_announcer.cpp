@@ -14,8 +14,6 @@
 #include "renderstream.hpp"
 #include "utils/lan_net.h"
 
-namespace rs {
-
 struct LanAnnouncer::State {
     explicit State(asio::io_context& io)
         : socket(io)
@@ -46,8 +44,8 @@ void LanAnnouncer::Start(uint16_t port, const std::string& hostname, const std::
         return;
 
     // Build the discovery packet
-    Announcement announcement;
-    announcement.version = kAnnouncementVersion;
+    rs::Announcement announcement;
+    announcement.version = rs::kAnnouncementVersion;
     announcement.port    = port;
     announcement.name    = hostname;
     announcement.ip      = rs::utils::GetPrimaryLanIp();
@@ -91,7 +89,7 @@ void LanAnnouncer::Start(uint16_t port, const std::string& hostname, const std::
 
     state->running = true;
     const uint64_t generation = ++state->generation;
-    state->timer.expires_after(kAnnouncementInterval);
+    state->timer.expires_after(rs::kAnnouncementInterval);
     std::weak_ptr<State> weak = state;
     state->timer.async_wait([weak, generation](const std::error_code& ec2) {
         if (auto locked = weak.lock())
@@ -124,7 +122,7 @@ void LanAnnouncer::OnTick(const std::shared_ptr<State>& state, uint64_t generati
     }
 
     if (state->running && state->generation == generation) {
-        state->timer.expires_after(kAnnouncementInterval);
+        state->timer.expires_after(rs::kAnnouncementInterval);
         std::weak_ptr<State> weak = state;
         state->timer.async_wait([weak, generation](const std::error_code& ec2) {
             if (auto locked = weak.lock())
@@ -132,5 +130,3 @@ void LanAnnouncer::OnTick(const std::shared_ptr<State>& state, uint64_t generati
         });
     }
 }
-
-} // namespace rs

@@ -7,8 +7,6 @@
 
 #include <asio.hpp>
 
-namespace rs {
-
 class LanAnnouncer {
 public:
     explicit LanAnnouncer(asio::io_context& io);
@@ -27,5 +25,3 @@ private:
 
     std::shared_ptr<State> state_;
 };
-
-} // namespace rs

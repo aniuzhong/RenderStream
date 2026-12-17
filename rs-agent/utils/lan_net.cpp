@@ -35,10 +35,6 @@ std::vector<unsigned char> GetAdapterAddresses(ULONG flags, ULONG& rc) {
     return buf;
 }
 
-std::string WideToUtf8(const wchar_t* value) {
-    return value ? wstring_to_utf8(value) : std::string{};
-}
-
 bool IsVirtualAdapter(std::string_view friendly, std::string_view desc) {
     std::string combined;
     combined.reserve(friendly.size() + desc.size() + 1);
@@ -58,8 +54,9 @@ bool IsVirtualAdapter(std::string_view friendly, std::string_view desc) {
 }
 
 bool IsVirtualAdapter(const IP_ADAPTER_ADDRESSES* adapter) {
-    return IsVirtualAdapter(WideToUtf8(adapter->FriendlyName),
-                            WideToUtf8(adapter->Description));
+    return IsVirtualAdapter(
+        adapter->FriendlyName ? wstring_to_utf8(adapter->FriendlyName) : std::string{},
+        adapter->Description ? wstring_to_utf8(adapter->Description) : std::string{});
 }
 
 bool IsValidLanIp(uint32_t ip) {

@@ -1,7 +1,5 @@
 #pragma once
 
-#include <chrono>
-#include <cstdint>
 #include <filesystem>
 #include <string>
 
@@ -31,11 +29,6 @@ inline std::string HostnameUtf8() {
     if (!GetComputerNameW(buf, &len))
         return {};
     return wstring_to_utf8(std::wstring(buf, len));
-}
-
-inline int64_t NowMs() {
-    using namespace std::chrono;
-    return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
 } // namespace rs::utils

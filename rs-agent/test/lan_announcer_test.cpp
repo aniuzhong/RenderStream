@@ -66,7 +66,7 @@ TEST_CASE("Announcement received on same port") {
             }
         });
 
-    rs::LanAnnouncer announcer(runner.io);
+    LanAnnouncer announcer(runner.io);
     announcer.Start(test_port, "test-host", R"(["unreal"])");
 
     REQUIRE(WaitFor(received, 3s));
@@ -112,7 +112,7 @@ TEST_CASE("Stop ceases announcements") {
     };
     start_recv();
 
-    rs::LanAnnouncer announcer(runner.io);
+    LanAnnouncer announcer(runner.io);
     announcer.Start(test_port, "test-host-2", R"(["unreal"])");
 
     // Wait for at least one packet
@@ -156,7 +156,7 @@ TEST_CASE("JSON payload matches expected structure") {
             }
         });
 
-    rs::LanAnnouncer announcer(runner.io);
+    LanAnnouncer announcer(runner.io);
     announcer.Start(test_port, "payload-test", R"(["renderstream"])");
 
     REQUIRE(WaitFor(received, 3s));
@@ -208,7 +208,7 @@ TEST_CASE("Stop and restart resumes announcements") {
     };
     start_recv();
 
-    rs::LanAnnouncer announcer(runner.io);
+    LanAnnouncer announcer(runner.io);
     announcer.Start(test_port, "restart-host", R"(["unreal"])");
 
     auto deadline = std::chrono::steady_clock::now() + 2s;

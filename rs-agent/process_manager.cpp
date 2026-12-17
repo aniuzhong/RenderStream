@@ -124,7 +124,10 @@ DWORD ProcessManager::Launch(const std::wstring& exe_path, const std::wstring& a
     state->last_exit_time_ms = 0;
 
     state->processes.push_back(State::TrackedProcess{
-        pid, std::move(process_handle), rs::utils::NowMs()});
+        pid,
+        std::move(process_handle),
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count()});
     return pid;
 }
 
@@ -143,7 +146,8 @@ bool ProcessManager::Kill(DWORD pid) {
     GetExitCodeProcess(it->handle.Get(), &exit_code);
     state->last_exited_pid = it->pid;
     state->last_exit_code = exit_code;
-    state->last_exit_time_ms = rs::utils::NowMs();
+    state->last_exit_time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
     SaveLastExit(it->pid, exit_code, state->last_exit_time_ms);
     state->processes.erase(it);
     return true;
@@ -229,7 +233,8 @@ void ProcessManager::OnPoll(const std::shared_ptr<State>& state, uint64_t genera
 
             state->last_exited_pid = it->pid;
             state->last_exit_code = exit_code;
-            state->last_exit_time_ms = rs::utils::NowMs();
+            state->last_exit_time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
             SaveLastExit(it->pid, exit_code, state->last_exit_time_ms);
 
             it = state->processes.erase(it);

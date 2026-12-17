@@ -143,7 +143,7 @@ void RunServer() {
 
     ProcessManager pm(io);
     PipeServer ps(io);
-    rs::LanAnnouncer announcer(io);
+    LanAnnouncer announcer(io);
     HttpServer http(io, pm, ps, kPort);
 
     ps.Start();

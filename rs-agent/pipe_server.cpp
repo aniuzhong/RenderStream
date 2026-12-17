@@ -213,7 +213,9 @@ void PipeServer::StartWrite(const std::shared_ptr<State>& state, HANDLE pipe) {
             if (!write_ec) {
                 spdlog::info("pipe: sent {} bytes", written);
                 if (state->running.load() && state->generation.load() == generation)
-                    state->last_connect_ms = rs::utils::NowMs();
+                    state->last_connect_ms =
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::system_clock::now().time_since_epoch()).count();
             } else if (state->running.load()) {
                 spdlog::error("pipe: async_write failed: {}", write_ec.message());
             }
