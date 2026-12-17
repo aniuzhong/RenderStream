@@ -179,3 +179,53 @@ TEST_CASE("JSON payload matches expected structure") {
 
     announcer.Stop();
 }
+
+TEST_CASE("Stop and restart resumes announcements") {
+    IoRunner runner;
+
+    const uint16_t test_port = 19583;
+
+    asio::ip::udp::socket recv_socket(runner.io);
+    recv_socket.open(asio::ip::udp::v4());
+    recv_socket.set_option(asio::ip::udp::socket::reuse_address(true));
+    recv_socket.bind(asio::ip::udp::endpoint(asio::ip::address_v4::any(), test_port));
+
+    std::atomic<int> count{0};
+    char recv_buf[2048]{};
+
+    std::function<void()> start_recv;
+    asio::ip::udp::endpoint sender;
+    start_recv = [&]() {
+        recv_socket.async_receive_from(
+            asio::buffer(recv_buf),
+            sender,
+            [&](const std::error_code& ec, size_t) {
+                if (!ec) {
+                    ++count;
+                    start_recv();
+                }
+            });
+    };
+    start_recv();
+
+    rs::LanAnnouncer announcer(runner.io);
+    announcer.Start(test_port, "restart-host", R"(["unreal"])");
+
+    auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (count < 1 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(20ms);
+    REQUIRE(count >= 1);
+
+    announcer.Stop();
+    const int stopped_count = count;
+    std::this_thread::sleep_for(300ms);
+    REQUIRE(count == stopped_count);
+
+    announcer.Start(test_port, "restart-host", R"(["unreal"])");
+    deadline = std::chrono::steady_clock::now() + 2s;
+    while (count <= stopped_count && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(20ms);
+    REQUIRE(count > stopped_count);
+
+    announcer.Stop();
+}

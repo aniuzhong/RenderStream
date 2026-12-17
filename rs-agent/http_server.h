@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 
 #include <asio.hpp>
 #include <restinio/core.hpp>
@@ -26,11 +27,16 @@ private:
     using traits_t = restinio::traits_t<restinio::asio_timer_manager_t, restinio::null_logger_t, router_t>;
     using server_t = restinio::http_server_t<traits_t>;
 
+    struct Control {
+        std::mutex mutex;
+        std::shared_ptr<server_t> server;
+    };
+
     void RegisterRoutes(router_t& router);
 
     asio::io_context&           io_;
     ProcessManager&             pm_;
     PipeServer&                 ps_;
     int                         port_;
-    std::unique_ptr<server_t>   server_;
+    std::shared_ptr<Control>    control_;
 };

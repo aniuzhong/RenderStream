@@ -1,10 +1,9 @@
 #pragma once
 
+#include <cstdint>
+#include <memory>
 #include <string>
-#include <vector>
-
-#include <winsock2.h>
-#include <ws2tcpip.h>
+#include <system_error>
 
 #include <asio.hpp>
 
@@ -21,15 +20,12 @@ public:
     void Stop();
 
 private:
-    void OnTick(const std::error_code& ec);
+    struct State;
 
-    asio::io_context&                       io_;
-    asio::ip::udp::socket                   socket_;
-    asio::steady_timer                      timer_;
-    std::vector<asio::ip::udp::endpoint>    endpoints_;
-    std::string                             packet_;
-    bool                                    running_{false};
-    int                                     interval_ms_{100};
+    static void OnTick(const std::shared_ptr<State>& state, uint64_t generation,
+                       const std::error_code& ec);
+
+    std::shared_ptr<State> state_;
 };
 
 } // namespace rs

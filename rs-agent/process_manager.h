@@ -3,14 +3,14 @@
 #include <cstdint>
 
 #include <chrono>
-#include <mutex>
+#include <memory>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <winsock2.h>
 #include <Windows.h>
-#include <wrl/wrappers/corewrappers.h>
 
 #include <asio.hpp>
 
@@ -35,31 +35,15 @@ public:
     int64_t GetLaunchTimeMs(DWORD pid) const;  // 0 if not found or no launch time tracked
     int64_t GetExitTimeMs(DWORD pid) const;    // 0 if process still alive
 
-    DWORD LastExitedPid() const { return last_exited_pid_; }
-    std::optional<DWORD> LastExitCode() const { return last_exit_code_; }
-    int64_t LastExitTimeMs() const { return last_exit_time_ms_; }
+    DWORD LastExitedPid() const;
+    std::optional<DWORD> LastExitCode() const;
+    int64_t LastExitTimeMs() const;
 
 private:
-    using UniqueHandle = Microsoft::WRL::Wrappers::HandleT<
-        Microsoft::WRL::Wrappers::HandleTraits::HANDLENullTraits>;
+    struct State;
 
-    struct TrackedProcess {
-        DWORD        pid = 0;
-        UniqueHandle handle;
-        int64_t      launch_time_ms = 0;
-    };
+    static void OnPoll(const std::shared_ptr<State>& state, uint64_t generation,
+                       const std::error_code& ec);
 
-    void OnPoll(const std::error_code& ec);
-
-    asio::io_context& io_;
-    asio::steady_timer poll_timer_;
-    std::chrono::milliseconds poll_interval_{2000};
-    std::vector<TrackedProcess> processes_;
-    mutable std::mutex mutex_;
-    bool polling_ = false;
-
-    // Last exited process info (persists until next process starts)
-    DWORD last_exited_pid_ = 0;
-    std::optional<DWORD> last_exit_code_;
-    int64_t last_exit_time_ms_ = 0;
+    std::shared_ptr<State> state_;
 };

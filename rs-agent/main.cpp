@@ -1,8 +1,10 @@
 #include <cstdio>
 
+#include <format>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -75,9 +77,8 @@ void InitTrayMenu(HWND hwnd) {
 
 void UpdateTrayStatus(const wchar_t* status) {
     ModifyMenuW(g_tray_menu, 1, MF_BYCOMMAND | MF_STRING | MF_GRAYED, 1, status);
-    wchar_t tip[128];
-    swprintf_s(tip, L"rs-agent: %s", status);
-    wcscpy_s(g_nid.szTip, tip);
+    const std::wstring tip = std::format(L"rs-agent: {}", std::wstring_view{status});
+    wcscpy_s(g_nid.szTip, tip.c_str());
     Shell_NotifyIconW(NIM_MODIFY, &g_nid);
 }
 

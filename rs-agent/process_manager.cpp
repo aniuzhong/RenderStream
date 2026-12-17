@@ -1,10 +1,20 @@
 #include "process_manager.h"
 
 #include <Windows.h>
+#include <wrl/wrappers/corewrappers.h>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
+#include <format>
 #include <fstream>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <ranges>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -29,9 +39,35 @@ void SaveLastExit(DWORD pid, DWORD exit_code, int64_t exit_time_ms) {
 }
 }  // namespace
 
+struct ProcessManager::State {
+    using UniqueHandle = Microsoft::WRL::Wrappers::HandleT<
+        Microsoft::WRL::Wrappers::HandleTraits::HANDLENullTraits>;
+
+    struct TrackedProcess {
+        DWORD        pid = 0;
+        UniqueHandle handle;
+        int64_t      launch_time_ms = 0;
+    };
+
+    explicit State(asio::io_context& io)
+        : poll_timer(io)
+    {}
+
+    asio::steady_timer poll_timer;
+    std::chrono::milliseconds poll_interval{2000};
+    std::vector<TrackedProcess> processes;
+    std::mutex mutex;
+    bool polling = false;
+    uint64_t generation = 0;
+
+    // Last exited process info (persists until next process starts)
+    DWORD last_exited_pid = 0;
+    std::optional<DWORD> last_exit_code;
+    int64_t last_exit_time_ms = 0;
+};
+
 ProcessManager::ProcessManager(asio::io_context& io)
-    : io_(io)
-    , poll_timer_(io)
+    : state_(std::make_shared<State>(io))
 {}
 
 ProcessManager::~ProcessManager() {
@@ -39,29 +75,33 @@ ProcessManager::~ProcessManager() {
 }
 
 void ProcessManager::StartPolling(std::chrono::milliseconds interval) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (polling_)
+    auto state = state_;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->polling)
         return;
-    polling_ = true;
-    poll_interval_ = interval;
-    poll_timer_.expires_after(interval);
-    poll_timer_.async_wait([this](const std::error_code& ec) {
-        OnPoll(ec);
+    state->polling = true;
+    state->poll_interval = interval;
+    const uint64_t generation = ++state->generation;
+    state->poll_timer.expires_after(interval);
+    std::weak_ptr<State> weak = state;
+    state->poll_timer.async_wait([weak, generation](const std::error_code& ec) {
+        if (auto locked = weak.lock())
+            ProcessManager::OnPoll(locked, generation, ec);
     });
 }
 
 void ProcessManager::StopPolling() {
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!polling_)
-            return;
-        polling_ = false;
-        poll_timer_.cancel();
-    }
+    auto state = state_;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (!state->polling)
+        return;
+    state->polling = false;
+    ++state->generation;
+    state->poll_timer.cancel();
 }
 
 DWORD ProcessManager::Launch(const std::wstring& exe_path, const std::wstring& args) {
-    std::wstring cmd = L"\"" + exe_path + L"\" " + args;
+    std::wstring cmd = std::format(L"\"{}\" {}", exe_path, args);
     std::wstring cmd_buf = cmd;
 
     STARTUPINFOW si = {sizeof(si)};
@@ -72,26 +112,28 @@ DWORD ProcessManager::Launch(const std::wstring& exe_path, const std::wstring& a
         return 0;
     }
 
-    UniqueHandle thread_handle(pi.hThread);
-    UniqueHandle process_handle(pi.hProcess);
+    State::UniqueHandle thread_handle(pi.hThread);
+    State::UniqueHandle process_handle(pi.hProcess);
     const DWORD pid = pi.dwProcessId;
 
-    std::lock_guard<std::mutex> lock(mutex_);
+    auto state = state_;
+    std::lock_guard<std::mutex> lock(state->mutex);
     // Clear last-exited info when a new process starts
-    last_exited_pid_ = 0;
-    last_exit_code_.reset();
-    last_exit_time_ms_ = 0;
+    state->last_exited_pid = 0;
+    state->last_exit_code.reset();
+    state->last_exit_time_ms = 0;
 
-    processes_.push_back(TrackedProcess{
+    state->processes.push_back(State::TrackedProcess{
         pid, std::move(process_handle), rs::utils::NowMs()});
     return pid;
 }
 
 bool ProcessManager::Kill(DWORD pid) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto it = std::find_if(processes_.begin(), processes_.end(),
-        [pid](const TrackedProcess& p) { return p.pid == pid; });
-    if (it == processes_.end())
+    auto state = state_;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    auto it = std::ranges::find_if(state->processes,
+        [pid](const State::TrackedProcess& p) { return p.pid == pid; });
+    if (it == state->processes.end())
         return false;
 
     TerminateProcess(it->handle.Get(), 1);
@@ -99,92 +141,108 @@ bool ProcessManager::Kill(DWORD pid) {
 
     DWORD exit_code = 0;
     GetExitCodeProcess(it->handle.Get(), &exit_code);
-    last_exited_pid_ = it->pid;
-    last_exit_code_ = exit_code;
-    last_exit_time_ms_ = rs::utils::NowMs();
-    SaveLastExit(it->pid, exit_code, last_exit_time_ms_);
-    processes_.erase(it);
+    state->last_exited_pid = it->pid;
+    state->last_exit_code = exit_code;
+    state->last_exit_time_ms = rs::utils::NowMs();
+    SaveLastExit(it->pid, exit_code, state->last_exit_time_ms);
+    state->processes.erase(it);
     return true;
 }
 
 std::vector<DWORD> ProcessManager::List() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    std::vector<DWORD> result;
-    result.reserve(processes_.size());
-    for (const auto& p : processes_)
-        result.push_back(p.pid);
-    return result;
+    auto state = state_;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->processes
+         | std::views::transform([](const State::TrackedProcess& p) { return p.pid; })
+         | std::ranges::to<std::vector<DWORD>>();
 }
 
 size_t ProcessManager::Count() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return processes_.size();
+    auto state = state_;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->processes.size();
 }
 
 std::optional<DWORD> ProcessManager::GetExitCode(DWORD pid) const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    auto state = state_;
+    std::lock_guard<std::mutex> lock(state->mutex);
     // If it's the last tracked PID that exited, return stored exit code
-    if (pid == last_exited_pid_)
-        return last_exit_code_;
-    // Check if still tracked (alive)
-    for (const auto& p : processes_)
-        if (p.pid == pid)
-            return std::nullopt;  // still alive
-    return std::nullopt;  // not found
+    if (pid == state->last_exited_pid)
+        return state->last_exit_code;
+    return std::nullopt;  // still alive or not found
 }
 
 int64_t ProcessManager::GetLaunchTimeMs(DWORD pid) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (const auto& p : processes_)
-        if (p.pid == pid)
-            return p.launch_time_ms;
-    if (pid == last_exited_pid_)
-        return 0;  // we could track this, but for now return 0
+    auto state = state_;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    auto it = std::ranges::find_if(state->processes,
+        [pid](const State::TrackedProcess& p) { return p.pid == pid; });
+    if (it != state->processes.end())
+        return it->launch_time_ms;
     return 0;
 }
-
 
 int64_t ProcessManager::GetExitTimeMs(DWORD pid) const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    auto state = state_;
+    std::lock_guard<std::mutex> lock(state->mutex);
     // Check if alive
-    for (const auto& p : processes_)
-        if (p.pid == pid)
-            return 0;  // still alive
-    if (pid == last_exited_pid_)
-        return last_exit_time_ms_;
+    if (std::ranges::any_of(state->processes,
+            [pid](const State::TrackedProcess& p) { return p.pid == pid; }))
+        return 0;
+    if (pid == state->last_exited_pid)
+        return state->last_exit_time_ms;
     return 0;
 }
 
-void ProcessManager::OnPoll(const std::error_code& ec) {
+DWORD ProcessManager::LastExitedPid() const {
+    auto state = state_;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->last_exited_pid;
+}
+
+std::optional<DWORD> ProcessManager::LastExitCode() const {
+    auto state = state_;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->last_exit_code;
+}
+
+int64_t ProcessManager::LastExitTimeMs() const {
+    auto state = state_;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->last_exit_time_ms;
+}
+
+void ProcessManager::OnPoll(const std::shared_ptr<State>& state, uint64_t generation,
+                            const std::error_code& ec) {
     if (ec)
         return;
 
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        auto it = processes_.begin();
-        while (it != processes_.end()) {
-            if (WaitForSingleObject(it->handle.Get(), 0) == WAIT_OBJECT_0) {
-                DWORD exit_code = 0;
-                GetExitCodeProcess(it->handle.Get(), &exit_code);
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (!state->polling || state->generation != generation)
+        return;
 
-                last_exited_pid_ = it->pid;
-                last_exit_code_ = exit_code;
-                last_exit_time_ms_ = rs::utils::NowMs();
-                SaveLastExit(it->pid, exit_code, last_exit_time_ms_);
+    auto it = state->processes.begin();
+    while (it != state->processes.end()) {
+        if (WaitForSingleObject(it->handle.Get(), 0) == WAIT_OBJECT_0) {
+            DWORD exit_code = 0;
+            GetExitCodeProcess(it->handle.Get(), &exit_code);
 
-                it = processes_.erase(it);
-            } else {
-                ++it;
-            }
+            state->last_exited_pid = it->pid;
+            state->last_exit_code = exit_code;
+            state->last_exit_time_ms = rs::utils::NowMs();
+            SaveLastExit(it->pid, exit_code, state->last_exit_time_ms);
+
+            it = state->processes.erase(it);
+        } else {
+            ++it;
         }
     }
 
     // Re-schedule
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (polling_) {
-        poll_timer_.expires_after(poll_interval_);
-        poll_timer_.async_wait([this](const std::error_code& ec2) {
-            OnPoll(ec2);
-        });
-    }
+    state->poll_timer.expires_after(state->poll_interval);
+    std::weak_ptr<State> weak = state;
+    state->poll_timer.async_wait([weak, generation](const std::error_code& ec2) {
+        if (auto locked = weak.lock())
+            ProcessManager::OnPoll(locked, generation, ec2);
+    });
 }

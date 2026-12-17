@@ -1,7 +1,10 @@
 #include "http_server.h"
 
+#include <expected>
 #include <filesystem>
+#include <format>
 #include <fstream>
+#include <ranges>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -36,6 +39,15 @@ auto json_error(const request_handle_t& req, std::string_view message) {
     return json_response(req, nlohmann::json{{"error", std::string{message}}});
 }
 
+template <typename T>
+std::expected<T, std::string_view> parse_json_body(const request_handle_t& req) {
+    try {
+        return nlohmann::json::parse(req->body()).get<T>();
+    } catch (const nlohmann::json::exception&) {
+        return std::unexpected(std::string_view{"invalid JSON body"});
+    }
+}
+
 }  // namespace
 
 HttpServer::HttpServer(asio::io_context& io, ProcessManager& pm, PipeServer& ps, int port)
@@ -47,7 +59,8 @@ HttpServer::HttpServer(asio::io_context& io, ProcessManager& pm, PipeServer& ps,
     auto router = std::make_unique<router_t>();
     RegisterRoutes(*router);
 
-    server_ = std::make_unique<server_t>(
+    control_ = std::make_shared<Control>();
+    control_->server = std::make_shared<server_t>(
         restinio::external_io_context(io_),
         restinio::server_settings_t<traits_t>{}
             .port(static_cast<std::uint16_t>(port))
@@ -56,16 +69,28 @@ HttpServer::HttpServer(asio::io_context& io, ProcessManager& pm, PipeServer& ps,
 }
 
 HttpServer::~HttpServer() {
-    Close();
+    auto control = control_;
+    std::lock_guard<std::mutex> lock(control->mutex);
+    if (control->server) {
+        control->server->close_sync();
+        control->server.reset();
+    }
 }
 
 void HttpServer::Open() {
-    asio::post(io_, [this] { server_->open_sync(); });
+    auto control = control_;
+    asio::post(io_, [control] {
+        std::lock_guard<std::mutex> lock(control->mutex);
+        if (control->server)
+            control->server->open_sync();
+    });
 }
 
 void HttpServer::Close() {
-    if (server_)
-        server_->close_sync();
+    auto control = control_;
+    std::lock_guard<std::mutex> lock(control->mutex);
+    if (control->server)
+        control->server->close_sync();
 }
 
 void HttpServer::RegisterRoutes(router_t& router) {
@@ -115,46 +140,43 @@ void HttpServer::RegisterRoutes(router_t& router) {
     router.http_get(rs::http::kUnrealListPath,
         [this](const request_handle_t& req, router::route_params_t) {
             auto pids = pm_.List();
-            std::vector<rs::http::ProcessInfo> processes;
-            processes.reserve(pids.size());
-            for (DWORD pid : pids)
-                processes.push_back(rs::http::ProcessInfo{static_cast<int>(pid)});
+            auto processes = pids
+                | std::views::transform([](DWORD pid) {
+                      return rs::http::ProcessInfo{static_cast<int>(pid)};
+                  })
+                | std::ranges::to<std::vector<rs::http::ProcessInfo>>();
             return json_response(req, processes);
         });
 
     // POST /api/unreal/kill
     router.http_post(rs::http::kUnrealKillPath,
         [this](const request_handle_t& req, router::route_params_t) {
-            try {
-                auto j = nlohmann::json::parse(req->body());
-                const auto kill = j.get<rs::http::KillRequest>();
-                if (kill.pid == 0) {
-                    return json_error(req, "field 'pid' is required");
-                }
+            const auto kill = parse_json_body<rs::http::KillRequest>(req);
+            if (!kill)
+                return json_error(req, kill.error());
+            if (kill->pid == 0)
+                return json_error(req, "field 'pid' is required");
 
-                if (!pm_.Kill(static_cast<DWORD>(kill.pid))) {
-                    return json_error(req, "not found or not tracked");
-                }
+            if (!pm_.Kill(static_cast<DWORD>(kill->pid)))
+                return json_error(req, "not found or not tracked");
 
-                return json_response(req, rs::http::KillResponse{true});
-            } catch (...) {
-                return json_error(req, "invalid JSON body");
-            }
+            return json_response(req, rs::http::KillResponse{true});
         });
 
     // GET /api/unreal/status
     router.http_get(rs::http::kUnrealStatusPath,
         [this](const request_handle_t& req, router::route_params_t) {
             auto pids = pm_.List();
+            const int64_t pipe_connected_at = ps_.LastConnectTime();
             rs::http::SessionStatus status;
-            status.pipe_connected_at = ps_.LastConnectTime();
+            status.pipe_connected_at = pipe_connected_at;
 
             if (pids.empty()) {
                 status.state = "idle";
                 status.pid = 0;
                 status.launched_at = 0;
-                if (pm_.LastExitCode()) {
-                    status.exit_code = *pm_.LastExitCode();
+                if (const auto exit_code = pm_.LastExitCode()) {
+                    status.exit_code = *exit_code;
                     status.exited_at = pm_.LastExitTimeMs();
                 } else {
                     status.exit_code.reset();
@@ -163,7 +185,7 @@ void HttpServer::RegisterRoutes(router_t& router) {
             } else {
                 status.pid = static_cast<int>(pids[0]);
                 status.launched_at = pm_.GetLaunchTimeMs(pids[0]);
-                status.state = ps_.LastConnectTime() > 0 ? "running" : "launching";
+                status.state = pipe_connected_at > 0 ? "running" : "launching";
                 status.exit_code.reset();
                 status.exited_at = 0;
             }
@@ -202,63 +224,58 @@ void HttpServer::RegisterRoutes(router_t& router) {
     // POST /api/renderstream/launch
     router.http_post(rs::http::kRenderStreamLaunchPath,
         [this](const request_handle_t& req, router::route_params_t) {
-            try {
-                auto j = nlohmann::json::parse(req->body());
-                const auto launch = j.get<rs::http::LaunchRequest>();
+            const auto launch = parse_json_body<rs::http::LaunchRequest>(req);
+            if (!launch)
+                return json_error(req, launch.error());
 
-                if (launch.engine_exe.empty() || launch.project.empty() || launch.map.empty()) {
-                    return json_error(req, "engine_exe, project, map are required");
-                }
+            if (launch->engine_exe.empty() || launch->project.empty() || launch->map.empty())
+                return json_error(req, "engine_exe, project, map are required");
 
-                // Session guard: only one UE session at a time
-                if (auto pids = pm_.List(); !pids.empty()) {
-                    return json_response(req, nlohmann::json{
-                        {"error", "session already active"},
-                        {"pid", pids[0]}
-                    });
-                }
-
-                // Atomically set pipe data BEFORE launching UE
-                ps_.SetStreamData(nlohmann::json{{"streams", launch.streams}}.dump());
-                spdlog::info("launch: pipe data set");
-
-                const auto data_dir = rs::utils::AgentDataDir();
-                const auto ndisplay_path = data_dir /
-                    rs::utils::utf8_to_wstring(launch.node_name + ".ndisplay");
-
-                // Write ndisplay config
-                if (!launch.ndisplay.is_null()) {
-                    std::filesystem::create_directories(data_dir);
-                    std::ofstream of(ndisplay_path);
-                    of << launch.ndisplay.dump(1, '\t');
-                    spdlog::info("launch: wrote ndisplay config to {}", ndisplay_path.string());
-                }
-
-                // Build UE command line arguments
-                std::wstring engine_exe_w = rs::utils::utf8_to_wstring(launch.engine_exe);
-                std::wstring project_w = rs::utils::utf8_to_wstring(launch.project);
-
-                std::wstring args;
-                args += L"\"" + project_w + L"\"";
-                args += L" " + rs::utils::utf8_to_wstring(launch.map);
-                args += L" -game -log -dc_cluster"
-                        L" -NOSCREENMESSAGES -nohmd -dc_dev_mono -forceres";
-                args += L" -ExecCmds=\"r.SceneColorFormat 4\"";
-                args += L" -dc_node=" + rs::utils::utf8_to_wstring(launch.node_name);
-                args += L" -dc_cfg=\"" + ndisplay_path.wstring() + L"\"";
-                args += L" -ini:Engine:[/Script/Engine.Engine]:GameViewportClientClassName=/Script/RenderStream.RenderStreamViewportClient";
-
-                DWORD pid = pm_.Launch(engine_exe_w, args);
-
-                if (pid != 0) {
-                    spdlog::info("UE launched: pid={}", pid);
-                    return json_response(req, rs::http::LaunchResponse{static_cast<int>(pid)});
-                } else {
-                    ps_.SetStreamData("{\"streams\":[]}");  // roll back
-                    return json_error(req, "failed to start UE");
-                }
-            } catch (const nlohmann::json::exception&) {
-                return json_error(req, "invalid JSON body");
+            // Session guard: only one UE session at a time
+            if (auto pids = pm_.List(); !pids.empty()) {
+                return json_response(req, nlohmann::json{
+                    {"error", "session already active"},
+                    {"pid", pids[0]}
+                });
             }
+
+            // Atomically set pipe data BEFORE launching UE
+            ps_.SetStreamData(nlohmann::json{{"streams", launch->streams}}.dump());
+            spdlog::info("launch: pipe data set");
+
+            const auto data_dir = rs::utils::AgentDataDir();
+            const auto ndisplay_path = data_dir /
+                rs::utils::utf8_to_wstring(launch->node_name + ".ndisplay");
+
+            // Write ndisplay config
+            if (!launch->ndisplay.is_null()) {
+                std::filesystem::create_directories(data_dir);
+                std::ofstream of(ndisplay_path);
+                of << launch->ndisplay.dump(1, '\t');
+                spdlog::info("launch: wrote ndisplay config to {}", ndisplay_path.string());
+            }
+
+            // Build UE command line arguments
+            const std::wstring engine_exe_w = rs::utils::utf8_to_wstring(launch->engine_exe);
+            const std::wstring project_w = rs::utils::utf8_to_wstring(launch->project);
+            const std::wstring args = std::format(
+                L"\"{}\" {} -game -log -dc_cluster"
+                L" -NOSCREENMESSAGES -nohmd -dc_dev_mono -forceres"
+                L" -ExecCmds=\"r.SceneColorFormat 4\""
+                L" -dc_node={} -dc_cfg=\"{}\""
+                L" -ini:Engine:[/Script/Engine.Engine]:GameViewportClientClassName=/Script/RenderStream.RenderStreamViewportClient",
+                project_w,
+                rs::utils::utf8_to_wstring(launch->map),
+                rs::utils::utf8_to_wstring(launch->node_name),
+                ndisplay_path.wstring());
+
+            DWORD pid = pm_.Launch(engine_exe_w, args);
+
+            if (pid != 0) {
+                spdlog::info("UE launched: pid={}", pid);
+                return json_response(req, rs::http::LaunchResponse{static_cast<int>(pid)});
+            }
+            ps_.SetStreamData("{\"streams\":[]}");  // roll back
+            return json_error(req, "failed to start UE");
         });
 }
