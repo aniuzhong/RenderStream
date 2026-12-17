@@ -315,7 +315,7 @@ void RenderStreamClient::SetSchemaHash(uint64_t hash) {
 }
 
 void RenderStreamClient::SetFps(double fps) {
-    tick_interval_ = 1.0 / fps;
+    fps_ = fps;
 }
 
 // ============================================================
@@ -385,148 +385,123 @@ void RenderStreamClient::SetBuildCamerasCallback(RS_OnBuildCameras fn, void* ctx
 // ============================================================
 
 int RenderStreamClient::GetState() {
-    switch (state_) {
-    case Ready:       return 0;
-    case Connecting:  return 1;
-    case Running:     return 2;
-    case Stopping:    return 3;
-    case Error:       return 4;
-    default:          return 0;
-    }
+    return state_.load();
 }
 
 int RenderStreamClient::Connect(const char* host, int retries, int tick_port) {
-    tick_port_ = tick_port;
-    node_ip_   = host;
-    state_     = Connecting;
-    using asio::ip::tcp;
-
-    for (int i = 0; i < retries; ++i) {
-        try {
-            tcp::resolver resolver(io_);
-            auto endpoints = resolver.resolve(node_ip_, std::to_string(tick_port_));
-            asio::connect(sock_, endpoints);
-            state_ = Running;
-            if (on_log_)
-                on_log_(std::string("connected to ") + node_ip_ + ":" + std::to_string(tick_port_));
-            return 1;
-        } catch (const std::exception& e) {
-            sock_.close();
-            if (on_log_)
-                on_log_(std::string("connect retry ") + std::to_string(i + 1) + "/" + std::to_string(retries) + ": " + e.what());
-            std::this_thread::sleep_for(std::chrono::seconds(1));
-        }
+    if (!host || host[0] == '\0' || tick_port <= 0 || tick_port > 65535) {
+        state_.store(Error);
+        return 0;
     }
-    state_ = Error;
+
+    state_.store(Connecting);
+
+    if (tick_source_) {
+        tick_source_->Disconnect();
+        tick_source_.reset();
+    }
+
+    rs::TickSource::Options options;
+    options.fps = fps_;
+    options.tick_port = static_cast<uint16_t>(tick_port);
+    tick_source_ = std::make_unique<rs::TickSource>(options);
+    tick_source_->SetRequestBuilder(
+        [this](double t, rs::Request& req) { BuildRequest(t, req); });
+    tick_source_->SetEventHandler(
+        [this](const rs::TickSource::TickEvent& event) { HandleTickEvent(event); });
+
+    auto result = tick_source_->Connect(host, retries);
+    if (!result) {
+        state_.store(Error);
+        if (on_log_) {
+            on_log_("failed to connect after " + std::to_string(retries) +
+                    " retries: " + result.error().message());
+        }
+        return 0;
+    }
+
+    state_.store(Running);
     if (on_log_)
-        on_log_("failed to connect after " + std::to_string(retries) + " retries");
-    return 0;
+        on_log_(std::string("connected to ") + host + ":" + std::to_string(tick_port));
+    return 1;
 }
 
 void RenderStreamClient::Disconnect() {
-    Stop();
-    if (sock_.is_open())
-        sock_.close();
-    state_ = Ready;
+    if (tick_source_)
+        tick_source_->Disconnect();
+    running_.store(false);
+    state_.store(Ready);
 }
 
 void RenderStreamClient::Start() {
-    running_ = true;
-    state_ = Running;
-    t_ = 0.0;
-    frame_seq_ = 0;
-
-    tick_timer_.expires_after(std::chrono::seconds(0));
-    begin_tick();
-    begin_recv();
-
-    if (on_log_)
-        on_log_("loop started at " + std::to_string(1.0 / tick_interval_) + " fps");
-
-    try {
-        io_.run();
-    } catch (const std::exception& e) {
+    if (!tick_source_) {
+        state_.store(Error);
         if (on_log_)
-            on_log_(std::string("io loop exception: ") + e.what());
+            on_log_("start failed: not connected");
+        return;
     }
 
-    running_ = false;
+    running_.store(true);
+    state_.store(Running);
+    frame_seq_ = 0;
+
+    if (on_log_)
+        on_log_("loop started at " + std::to_string(fps_) + " fps");
+
+    auto started = tick_source_->Start();
+    if (!started) {
+        running_.store(false);
+        state_.store(Error);
+        if (on_log_)
+            on_log_("start failed: " + started.error().message());
+        return;
+    }
+
+    auto result = tick_source_->Wait();
+    running_.store(false);
+    int final_state = Stopping;
+    if (!result) {
+        final_state = Error;
+        if (on_log_)
+            on_log_("loop error: " + result.error().message());
+    } else if (*result == rs::TickSource::StopReason::Error) {
+        final_state = Error;
+    }
+    if (state_.load() != Ready)
+        state_.store(final_state);
+
     if (on_log_)
         on_log_("loop ended (frames=" + std::to_string(frame_seq_) + ")");
 }
 
 void RenderStreamClient::Stop() {
-    if (!running_) return;
-    running_ = false;
-    state_ = Stopping;
-    tick_timer_.cancel();
-    io_.stop();
-}
-
-void RenderStreamClient::begin_tick() {
-    tick_timer_.async_wait([this](const std::error_code& ec) { on_tick(ec); });
-}
-
-void RenderStreamClient::on_tick(const std::error_code& ec) {
-    if (ec) return;
-
-    build_and_send(t_);
-    t_ += tick_interval_;
-    ++frame_seq_;
-
-    using namespace std::chrono;
-    auto interval = duration_cast<nanoseconds>(duration<double>(tick_interval_));
-    tick_timer_.expires_at(tick_timer_.expiry() + interval);
-    begin_tick();
-}
-
-void RenderStreamClient::begin_recv() {
-    asio::async_read_until(sock_, recv_buf_, '\n',
-        [this](const std::error_code& ec, size_t n) { on_recv(ec, n); });
-}
-
-void RenderStreamClient::on_recv(const std::error_code& ec, size_t /*n*/) {
-    if (ec) {
-        if (on_log_)
-            on_log_(std::string("recv disconnected: ") + ec.message());
-        Stop();
+    if (!running_.load())
         return;
-    }
-
-    std::istream is(&recv_buf_);
-    std::string line;
-    std::getline(is, line);
-
-    try {
-        auto j = nlohmann::json::parse(line);
-        std::string type = j.value("type", "");
-
-        if (type == "FrameResponseData") {
-            if (on_frame_ack_)
-                on_frame_ack_(j.get<CameraResponseData>());
-
-        } else if (type == "Status") {
-            if (on_status_)
-                on_status_(j.value("text", std::string{}));
-
-        } else if (type == "ProfilingData") {
-            if (on_profiling_)
-                on_profiling_(line);
-
-        } else if (type == "Log") {
-            if (on_log_)
-                on_log_(j.value("text", std::string{}));
-
-        }
-    } catch (const std::exception& e) {
-        if (on_log_)
-            on_log_(std::string("parse error: ") + e.what());
-    }
-
-    begin_recv();
+    state_.store(Stopping);
+    if (tick_source_)
+        tick_source_->Stop();
 }
 
-void RenderStreamClient::build_and_send(double t) {
+void RenderStreamClient::HandleTickEvent(const rs::TickSource::TickEvent& event) {
+    if (const auto* ack = std::get_if<rs::TickSource::FrameAckEvent>(&event)) {
+        if (on_frame_ack_)
+            on_frame_ack_(ack->ack);
+    } else if (const auto* status = std::get_if<rs::TickSource::StatusEvent>(&event)) {
+        if (on_status_)
+            on_status_(status->text);
+    } else if (const auto* profiling = std::get_if<rs::TickSource::ProfilingEvent>(&event)) {
+        if (on_profiling_)
+            on_profiling_(profiling->json);
+    } else if (const auto* log = std::get_if<rs::TickSource::LogEvent>(&event)) {
+        if (on_log_)
+            on_log_(log->text);
+    } else if (const auto* connection = std::get_if<rs::TickSource::ConnectionEvent>(&event)) {
+        if (on_log_)
+            on_log_(std::string("recv disconnected: ") + connection->error.message());
+    }
+}
+
+void RenderStreamClient::BuildRequest(double t, rs::Request& req) {
     std::vector<CameraData> frame_cameras = cameras_;
     if (on_build_cameras_)
         on_build_cameras_(t, frame_cameras);
@@ -541,12 +516,11 @@ void RenderStreamClient::build_and_send(double t) {
     if (on_build_skeleton_)
         on_build_skeleton_(t, skel_poses_);
 
-    rs::Request req;
     req.t            = t;
     req.scene        = 0;
     req.flags        = 0;
     req.schema_hash  = schema_hash_;
-    req.cameras      = frame_cameras;
+    req.cameras      = std::move(frame_cameras);
     req.param_values = param_values_;
     req.text_values  = text_values_;
     req.skel_layout  = skel_layout_;
@@ -563,16 +537,6 @@ void RenderStreamClient::build_and_send(double t) {
                 req.joint_names.size(), req.skel_layout.joints.size());
     }
 
-    auto msg = std::make_shared<std::string>(
-        nlohmann::json(req).dump() + "\n");
-
-    asio::async_write(sock_, asio::buffer(*msg),
-        [this, msg](const std::error_code& err, size_t) {
-            if (err) {
-                if (on_log_)
-                    on_log_(std::string("send error: ") + err.message());
-                Stop();
-            }
-        });
+    ++frame_seq_;
 }
 

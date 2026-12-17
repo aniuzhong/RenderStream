@@ -1,17 +1,19 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
-#include <asio.hpp>
 #include <nlohmann/json.hpp>
 
 #include "IRenderStreamClient.h"
 #include "finder.h"
 #include "renderstream.hpp"
+#include "tick_source.h"
 
 class RenderStreamClient : public IRenderStreamClient {
 public:
@@ -62,15 +64,10 @@ public:
     void EnableDefaultLogging(const std::string& tag);
 
 private:
-    void begin_tick();
-    void on_tick(const std::error_code& ec);
-    void begin_recv();
-    void on_recv(const std::error_code& ec, size_t n);
-    void build_and_send(double t);
+    void BuildRequest(double t, rs::Request& req);
+    void HandleTickEvent(const rs::TickSource::TickEvent& event);
 
-    std::string node_ip_;
-    int         tick_port_ = 9581;
-    double      tick_interval_ = 1.0 / 60.0;
+    double      fps_ = 60.0;
 
     rs::schema schema_;
 
@@ -83,17 +80,14 @@ private:
     std::vector<std::string>            joint_names_;
     std::vector<rs::skeleton_pose_data> skel_poses_;
 
-    rs::Finder               finder_;
+    rs::Finder                            finder_;
+    std::unique_ptr<rs::TickSource>       tick_source_;
 
-    asio::io_context         io_;
-    asio::ip::tcp::socket    sock_{io_};
-    asio::steady_timer       tick_timer_{io_};
-    asio::streambuf          recv_buf_;
-    bool                     running_ = false;
-    enum { Ready, Connecting, Running, Stopping, Error } state_ = Ready;
+    std::atomic<bool>                     running_{false};
+    enum LegacyState { Ready = 0, Connecting, Running, Stopping, Error };
+    std::atomic<int>                      state_{Ready};
 
-    double                  t_ = 0.0;
-    int                     frame_seq_ = 0;
+    int                                   frame_seq_ = 0;
 
     std::function<void(const CameraResponseData&)> on_frame_ack_;
     std::function<void(const std::string&)>        on_status_;

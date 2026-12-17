@@ -781,6 +781,7 @@ inline void from_json(const nlohmann::json& j, skeleton_layout_data& sl) {
 // ============================================================
 
 struct Request {
+    // Frame timeline time in seconds (from tick source start), not wall-clock time.
     double                          t            = 0.0;
     uint32_t                        scene        = 0;
     uint32_t                        flags        = 0;
@@ -857,6 +858,7 @@ inline void from_json(const nlohmann::json& j, Request& r) {
 inline constexpr std::chrono::milliseconds kAnnouncementInterval{100};
 inline constexpr uint16_t kDiscoveryPort       = 9580;
 inline constexpr uint16_t kDefaultNodePort     = 9580;
+inline constexpr uint16_t kTickPort            = 9581;
 inline constexpr int      kAnnouncementVersion = 1;
 
 struct Announcement {

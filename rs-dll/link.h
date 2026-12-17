@@ -43,7 +43,7 @@ private:
 
 class Link {
 public:
-    static constexpr uint16_t kPort = 9581;
+    static constexpr uint16_t kPort = kTickPort;
 
     Link();
     ~Link();
