@@ -15,6 +15,9 @@ add_library(rs_client SHARED
     finder.cpp
     http.cpp
     tick_source.cpp
+    UnrealCluster.cpp
+    internal/UnrealClusterImpl.cpp
+    internal/NdisplayBuilder.cpp
 )
 target_include_directories(rs_client PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -49,6 +52,11 @@ add_executable(cluster_example
     examples/camera_rig.cpp
 )
 target_link_libraries(cluster_example PRIVATE rs_client ndisplay_gen)
+
+add_executable(UnrealCluster_example
+    examples/UnrealCluster_example.cpp
+)
+target_link_libraries(UnrealCluster_example PRIVATE rs_client)
 
 # -- Tests ------------------------------------------------------------
 
@@ -92,12 +100,33 @@ if(BUILD_TESTING)
         nlohmann_json::nlohmann_json
         asio::asio
     )
+    add_executable(UnrealCluster_test
+        test/UnrealCluster_test.cpp
+        UnrealCluster.cpp
+        internal/UnrealClusterImpl.cpp
+        internal/NdisplayBuilder.cpp
+        finder.cpp
+        http.cpp
+        tick_source.cpp
+    )
+    target_include_directories(UnrealCluster_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_SOURCE_DIR}/common
+    )
+    target_link_libraries(UnrealCluster_test PRIVATE
+        Catch2::Catch2WithMain
+        nlohmann_json::nlohmann_json
+        httplib::httplib
+        asio::asio
+    )
     if(MSVC)
         target_link_libraries(finder_test PRIVATE ws2_32)
         target_link_libraries(http_test PRIVATE ws2_32)
         target_link_libraries(tick_source_test PRIVATE ws2_32)
+        target_link_libraries(UnrealCluster_test PRIVATE ws2_32)
     endif()
     catch_discover_tests(finder_test)
     catch_discover_tests(http_test)
     catch_discover_tests(tick_source_test)
+    catch_discover_tests(UnrealCluster_test)
 endif()
