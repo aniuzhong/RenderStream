@@ -7,7 +7,6 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
-#include <set>
 #include <thread>
 
 // ============================================================
@@ -78,47 +77,24 @@ void RenderStreamClient::EnableDefaultLogging(const std::string& tag) {
 // ============================================================
 
 int RenderStreamClient::Discover(int timeout_ms, RS_OnNodeDiscovered on_node, void* userdata) {
-    if (!on_node) return 0;
+    if (!on_node || timeout_ms <= 0) return 0;
 
+    if (auto started = finder_.Start(); !started) {
+        if (on_log_)
+            on_log_("discover start failed: " + started.error().message());
+        return 0;
+    }
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms));
+
+    const auto nodes = finder_.Nodes();
     int reported = 0;
-
-    asio::io_context io;
-    asio::ip::udp::socket socket(io, asio::ip::udp::endpoint(asio::ip::udp::v4(), 9580));
-    socket.set_option(asio::socket_base::reuse_address(true));
-
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    std::set<std::string> seen;
-
-    char buf[2048];
-    while (std::chrono::steady_clock::now() < deadline) {
-        asio::ip::udp::endpoint sender;
-        std::error_code ec;
-        socket.non_blocking(true);
-        size_t n = socket.receive_from(asio::buffer(buf, sizeof(buf) - 1), sender, 0, ec);
-        if (ec == asio::error::would_block || ec == asio::error::try_again) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            continue;
-        }
-        if (ec || n == 0)
-            continue;
-        buf[n] = '\0';
-
-        try {
-            auto j = nlohmann::json::parse(buf);
-            std::string name = j.value("name", "");
-            if (name.empty() || seen.count(name))
-                continue;
-            seen.insert(name);
-
-            std::string node_ip = j.value("ip", sender.address().to_string());
-            int node_port = j.value("port", 9580);
-
-            ++reported;
-            int stop = on_node(name.c_str(), node_ip.c_str(), node_port, userdata);
-            if (stop != 0)
-                break;
-        } catch (...) {
-        }
+    for (const auto& node : nodes) {
+        ++reported;
+        int stop = on_node(node.name.c_str(), node.ip.c_str(),
+                           static_cast<int>(node.port), userdata);
+        if (stop != 0)
+            break;
     }
 
     return reported;

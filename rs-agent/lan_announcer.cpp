@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 
+#include "renderstream.hpp"
 #include "utils/lan_net.h"
 
 namespace rs {
@@ -22,13 +23,20 @@ void LanAnnouncer::Start(uint16_t port, const std::string& hostname, const std::
         return;
 
     // Build the discovery packet
-    nlohmann::json j;
-    j["ver"] = 1;
-    j["port"] = port;
-    j["name"] = hostname;
-    j["ip"] = rs::utils::GetPrimaryLanIp();
-    j["apis"] = nlohmann::json::parse(apis_json);
-    packet_ = j.dump();
+    Announcement announcement;
+    announcement.version = kAnnouncementVersion;
+    announcement.port    = port;
+    announcement.name    = hostname;
+    announcement.ip      = rs::utils::GetPrimaryLanIp();
+    if (auto parsed = nlohmann::json::parse(apis_json); parsed.is_array()) {
+        for (const auto& entry : parsed) {
+            if (entry.is_string())
+                announcement.apis.push_back(entry.get<std::string>());
+        }
+    }
+    packet_ = nlohmann::json(announcement).dump();
+
+    interval_ms_ = static_cast<int>(kAnnouncementInterval.count());
 
     // Open UDP socket
     asio::error_code ec;

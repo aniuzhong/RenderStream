@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include "IRenderStreamClient.h"
+#include "finder.h"
 #include "renderstream.hpp"
 
 class RenderStreamClient : public IRenderStreamClient {
@@ -81,6 +82,8 @@ private:
     rs::skeleton_layout_data            skel_layout_;
     std::vector<std::string>            joint_names_;
     std::vector<rs::skeleton_pose_data> skel_poses_;
+
+    rs::Finder               finder_;
 
     asio::io_context         io_;
     asio::ip::tcp::socket    sock_{io_};

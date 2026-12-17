@@ -12,6 +12,7 @@ target_link_libraries(ndisplay_gen INTERFACE nlohmann_json::nlohmann_json)
 # rs_client shared library (DLL)
 add_library(rs_client SHARED
     client.cpp
+    finder.cpp
 )
 target_include_directories(rs_client PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -46,3 +47,25 @@ add_executable(cluster_example
     examples/camera_rig.cpp
 )
 target_link_libraries(cluster_example PRIVATE rs_client ndisplay_gen)
+
+# -- Tests ------------------------------------------------------------
+
+if(BUILD_TESTING)
+    add_executable(finder_test
+        test/finder_test.cpp
+        finder.cpp
+    )
+    target_include_directories(finder_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_SOURCE_DIR}/common
+    )
+    target_link_libraries(finder_test PRIVATE
+        Catch2::Catch2WithMain
+        nlohmann_json::nlohmann_json
+        asio::asio
+    )
+    if(MSVC)
+        target_link_libraries(finder_test PRIVATE ws2_32)
+    endif()
+    catch_discover_tests(finder_test)
+endif()

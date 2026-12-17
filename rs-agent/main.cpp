@@ -17,6 +17,7 @@
 #include "logger.h"
 #include "pipe_server.h"
 #include "process_manager.h"
+#include "renderstream.hpp"
 #include "utils/encoding.h"
 
 #define WM_TRAYICON (WM_APP + 1)
@@ -24,7 +25,7 @@
 namespace {
 constexpr wchar_t kMutexName[] = L"rs-agent";
 constexpr wchar_t kWindowClass[] = L"rs-agent-window";
-constexpr int kPort = 9580;
+constexpr int kPort = rs::kDefaultNodePort;
 
 HMENU g_tray_menu = nullptr;
 NOTIFYICONDATAW g_nid = {};

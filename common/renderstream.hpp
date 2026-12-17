@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -847,6 +848,53 @@ inline void from_json(const nlohmann::json& j, Request& r) {
         r.skel_layout = j.value("skeletonLayout", skeleton_layout_data{});
     }
     r.skel_poses = detail::read_json_array<skeleton_pose_data>(j, "skeletonPoses");
+}
+
+// ============================================================
+// Discovery protocol - Announcement
+// ============================================================
+
+inline constexpr std::chrono::milliseconds kAnnouncementInterval{100};
+inline constexpr uint16_t kDiscoveryPort       = 9580;
+inline constexpr uint16_t kDefaultNodePort     = 9580;
+inline constexpr int      kAnnouncementVersion = 1;
+
+struct Announcement {
+    int                      version = kAnnouncementVersion;
+    std::string              name;
+    std::string              ip;
+    uint16_t                 port = kDefaultNodePort;
+    std::vector<std::string> apis;
+};
+
+inline void to_json(nlohmann::json& j, const Announcement& a) {
+    j = {
+        {"ver",  a.version},
+        {"name", a.name},
+        {"ip",   a.ip},
+        {"port", a.port},
+        {"apis", a.apis},
+    };
+}
+
+inline void from_json(const nlohmann::json& j, Announcement& a) {
+    a.version = j.value("ver", kAnnouncementVersion);
+    a.name    = j.value("name", std::string{});
+    a.ip      = j.value("ip", std::string{});
+
+    const int port = j.value("port", static_cast<int>(kDefaultNodePort));
+    if (port > 0 && port <= 65535)
+        a.port = static_cast<uint16_t>(port);
+    else
+        a.port = kDefaultNodePort;
+
+    a.apis.clear();
+    if (auto it = j.find("apis"); it != j.end() && it->is_array()) {
+        for (const auto& entry : *it) {
+            if (entry.is_string())
+                a.apis.push_back(entry.get<std::string>());
+        }
+    }
 }
 
 }  // namespace rs
