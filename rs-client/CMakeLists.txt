@@ -14,7 +14,9 @@ add_library(rs_client SHARED
     client.cpp
     finder.cpp
     http.cpp
-    tick_source.cpp
+    tick.cpp
+    tick_link.cpp
+    cluster_driver.cpp
     UnrealCluster.cpp
     internal/UnrealClusterImpl.cpp
     internal/NdisplayBuilder.cpp
@@ -87,15 +89,43 @@ if(BUILD_TESTING)
         nlohmann_json::nlohmann_json
         httplib::httplib
     )
-    add_executable(tick_source_test
-        test/tick_source_test.cpp
-        tick_source.cpp
+    add_executable(tick_test
+        test/tick_test.cpp
+        tick.cpp
     )
-    target_include_directories(tick_source_test PRIVATE
+    target_include_directories(tick_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_SOURCE_DIR}/common
     )
-    target_link_libraries(tick_source_test PRIVATE
+    target_link_libraries(tick_test PRIVATE
+        Catch2::Catch2WithMain
+        nlohmann_json::nlohmann_json
+        asio::asio
+    )
+    add_executable(tick_link_test
+        test/tick_link_test.cpp
+        tick_link.cpp
+    )
+    target_include_directories(tick_link_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_SOURCE_DIR}/common
+    )
+    target_link_libraries(tick_link_test PRIVATE
+        Catch2::Catch2WithMain
+        nlohmann_json::nlohmann_json
+        asio::asio
+    )
+    add_executable(cluster_driver_test
+        test/cluster_driver_test.cpp
+        tick.cpp
+        tick_link.cpp
+        cluster_driver.cpp
+    )
+    target_include_directories(cluster_driver_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_SOURCE_DIR}/common
+    )
+    target_link_libraries(cluster_driver_test PRIVATE
         Catch2::Catch2WithMain
         nlohmann_json::nlohmann_json
         asio::asio
@@ -107,7 +137,9 @@ if(BUILD_TESTING)
         internal/NdisplayBuilder.cpp
         finder.cpp
         http.cpp
-        tick_source.cpp
+        tick.cpp
+        tick_link.cpp
+        cluster_driver.cpp
     )
     target_include_directories(UnrealCluster_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
@@ -125,11 +157,15 @@ if(BUILD_TESTING)
     if(MSVC)
         target_link_libraries(finder_test PRIVATE ws2_32)
         target_link_libraries(http_test PRIVATE ws2_32)
-        target_link_libraries(tick_source_test PRIVATE ws2_32)
+        target_link_libraries(tick_test PRIVATE ws2_32)
+        target_link_libraries(tick_link_test PRIVATE ws2_32)
+        target_link_libraries(cluster_driver_test PRIVATE ws2_32)
         target_link_libraries(UnrealCluster_test PRIVATE ws2_32)
     endif()
     catch_discover_tests(finder_test)
     catch_discover_tests(http_test)
-    catch_discover_tests(tick_source_test)
+    catch_discover_tests(tick_test)
+    catch_discover_tests(tick_link_test)
+    catch_discover_tests(cluster_driver_test)
     catch_discover_tests(UnrealCluster_test)
 endif()

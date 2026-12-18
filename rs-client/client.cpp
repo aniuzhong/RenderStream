@@ -396,26 +396,40 @@ int RenderStreamClient::Connect(const char* host, int retries, int tick_port) {
 
     state_.store(Connecting);
 
-    if (tick_source_) {
-        tick_source_->Disconnect();
-        tick_source_.reset();
+    if (driver_) {
+        driver_->Stop();
+        (void)driver_->Wait();
+        driver_.reset();
     }
 
-    rs::TickSource::Options options;
-    options.fps = fps_;
-    options.tick_port = static_cast<uint16_t>(tick_port);
-    tick_source_ = std::make_unique<rs::TickSource>(options);
-    tick_source_->SetRequestBuilder(
-        [this](double t, rs::Request& req) { BuildRequest(t, req); });
-    tick_source_->SetEventHandler(
-        [this](const rs::TickSource::TickEvent& event) { HandleTickEvent(event); });
+    rs::ClusterDriver::Options options;
+    options.tick.fps = fps_;
+    options.connect_retry_delay = std::chrono::seconds(1);
 
-    auto result = tick_source_->Connect(host, retries);
+    std::vector<rs::ClusterDriver::Node> nodes;
+    rs::ClusterDriver::Node node;
+    node.id = "node0";
+    node.host = host;
+    node.tick_port = static_cast<uint16_t>(tick_port);
+    node.connect_retries = retries;
+    nodes.push_back(std::move(node));
+
+    driver_ = std::make_unique<rs::ClusterDriver>(std::move(nodes), options);
+    driver_->SetFrameBuilder(
+        [this](const rs::TickFrame& frame, std::string_view, rs::Request& req) {
+            BuildRequest(frame.t, req);
+        });
+    driver_->SetEventHandler(
+        [this](std::string_view node_id, const rs::TickLink::Event& event) {
+            HandleTickEvent(node_id, event);
+        });
+
+    auto result = driver_->Connect();
     if (!result) {
         state_.store(Error);
         if (on_log_) {
             on_log_("failed to connect after " + std::to_string(retries) +
-                    " retries: " + result.error().message());
+                    " retries: " + result.error().message);
         }
         return 0;
     }
@@ -427,14 +441,16 @@ int RenderStreamClient::Connect(const char* host, int retries, int tick_port) {
 }
 
 void RenderStreamClient::Disconnect() {
-    if (tick_source_)
-        tick_source_->Disconnect();
+    if (driver_) {
+        driver_->Stop();
+        (void)driver_->Wait();
+    }
     running_.store(false);
     state_.store(Ready);
 }
 
 void RenderStreamClient::Start() {
-    if (!tick_source_) {
+    if (!driver_) {
         state_.store(Error);
         if (on_log_)
             on_log_("start failed: not connected");
@@ -448,23 +464,23 @@ void RenderStreamClient::Start() {
     if (on_log_)
         on_log_("loop started at " + std::to_string(fps_) + " fps");
 
-    auto started = tick_source_->Start();
+    auto started = driver_->Start();
     if (!started) {
         running_.store(false);
         state_.store(Error);
         if (on_log_)
-            on_log_("start failed: " + started.error().message());
+            on_log_("start failed: " + started.error().message);
         return;
     }
 
-    auto result = tick_source_->Wait();
+    auto result = driver_->Wait();
     running_.store(false);
     int final_state = Stopping;
     if (!result) {
         final_state = Error;
         if (on_log_)
             on_log_("loop error: " + result.error().message());
-    } else if (*result == rs::TickSource::StopReason::Error) {
+    } else if (*result == rs::ClusterDriver::StopReason::Error) {
         final_state = Error;
     }
     if (state_.load() != Ready)
@@ -478,24 +494,25 @@ void RenderStreamClient::Stop() {
     if (!running_.load())
         return;
     state_.store(Stopping);
-    if (tick_source_)
-        tick_source_->Stop();
+    if (driver_)
+        driver_->Stop();
 }
 
-void RenderStreamClient::HandleTickEvent(const rs::TickSource::TickEvent& event) {
-    if (const auto* ack = std::get_if<rs::TickSource::FrameAckEvent>(&event)) {
+void RenderStreamClient::HandleTickEvent(
+    std::string_view /*node_id*/, const rs::TickLink::Event& event) {
+    if (const auto* ack = std::get_if<rs::TickLink::FrameAckEvent>(&event)) {
         if (on_frame_ack_)
             on_frame_ack_(ack->ack);
-    } else if (const auto* status = std::get_if<rs::TickSource::StatusEvent>(&event)) {
+    } else if (const auto* status = std::get_if<rs::TickLink::StatusEvent>(&event)) {
         if (on_status_)
             on_status_(status->text);
-    } else if (const auto* profiling = std::get_if<rs::TickSource::ProfilingEvent>(&event)) {
+    } else if (const auto* profiling = std::get_if<rs::TickLink::ProfilingEvent>(&event)) {
         if (on_profiling_)
             on_profiling_(profiling->json);
-    } else if (const auto* log = std::get_if<rs::TickSource::LogEvent>(&event)) {
+    } else if (const auto* log = std::get_if<rs::TickLink::LogEvent>(&event)) {
         if (on_log_)
             on_log_(log->text);
-    } else if (const auto* connection = std::get_if<rs::TickSource::ConnectionEvent>(&event)) {
+    } else if (const auto* connection = std::get_if<rs::TickLink::ConnectionEvent>(&event)) {
         if (on_log_)
             on_log_(std::string("recv disconnected: ") + connection->error.message());
     }

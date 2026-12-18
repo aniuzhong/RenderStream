@@ -13,7 +13,7 @@
 
 namespace rs {
 class Finder;
-class TickSource;
+class ClusterDriver;
 }
 
 class UnrealClusterImpl {
@@ -64,22 +64,13 @@ public:
     void Destroy() noexcept;
 
 private:
-    struct RunningNode {
-        LaunchNode                      config;
-        uint16_t                        http_port = 0;
-        int                             pid = 0;
-        uint32_t                        scene_index = 0;
-        uint64_t                        schema_hash = 0;
-        std::unique_ptr<rs::TickSource> tick_source;
-    };
-
     static Error MakeError(std::errc code, std::string message);
     static bool IsActive(State state) {
         return state == State::Initialized || state == State::Running;
     }
 
-    mutable std::mutex          mutex_;
-    State                       state_ = State::Created;
-    std::unique_ptr<rs::Finder> finder_;
-    std::vector<RunningNode>    running_nodes_;
+    mutable std::mutex                 mutex_;
+    State                              state_ = State::Created;
+    std::unique_ptr<rs::Finder>        finder_;
+    std::unique_ptr<rs::ClusterDriver> driver_;
 };

@@ -4,20 +4,36 @@
 #include <cctype>
 #include <chrono>
 #include <set>
+#include <memory>
+#include <unordered_map>
 #include <string>
 #include <thread>
 #include <utility>
 
 #include "NdisplayBuilder.h"
+#include "cluster_driver.h"
 #include "finder.h"
 #include "http.h"
-#include "tick_source.h"
 
 namespace {
 
 constexpr auto kDiscoveryTimeout = std::chrono::milliseconds(500);
 constexpr uint16_t kDefaultDiscoveryPort = rs::kDiscoveryPort;
 constexpr auto kDefaultNodeTtl = rs::kAnnouncementInterval * 10;
+
+struct RunningNode {
+    UnrealClusterImpl::LaunchNode config;
+    uint16_t                      http_port = 0;
+    int                           pid = 0;
+    uint32_t                      scene_index = 0;
+    uint64_t                      schema_hash = 0;
+};
+
+struct NodeFrameContext {
+    uint32_t   scene_index = 0;
+    uint64_t   schema_hash = 0;
+    CameraData camera{};
+};
 
 // RenderStream-UE drops camera transforms if the request carries no camera
 // entry (rs_getFrameCamera then returns a zeroed CameraData, producing an
@@ -330,92 +346,87 @@ UnrealClusterImpl::Start(const LaunchOptions& options) {
         ++launched_count;
     }
 
+    auto frame_contexts =
+        std::make_shared<std::unordered_map<std::string, NodeFrameContext>>();
+    std::vector<rs::ClusterDriver::Node> driver_nodes;
+    driver_nodes.reserve(options.nodes.size());
     for (size_t i = 0; i < options.nodes.size(); ++i) {
-        rs::TickSource::Options tick_options;
-        tick_options.fps = 60.0;
-        tick_options.tick_port = rs::kTickPort;
+        const std::string node_id = "node" + std::to_string(i);
+        rs::ClusterDriver::Node node;
+        node.id = node_id;
+        node.host = running[i].config.host;
+        node.tick_port = rs::kTickPort;
+        node.connect_retries = 30;
+        driver_nodes.push_back(std::move(node));
 
-        auto tick_source = std::make_unique<rs::TickSource>(tick_options);
-        const uint32_t scene_index = running[i].scene_index;
-        const uint64_t schema_hash = running[i].schema_hash;
-        const CameraData camera =
-            MakeDefaultCamera(options.nodes[i].channel);
-        tick_source->SetRequestBuilder(
-            [scene_index, schema_hash, camera](double, rs::Request& req) {
-                req.scene = scene_index;
-                req.schema_hash = schema_hash;
-                req.cameras = {camera};
-            });
-
-        auto connected = tick_source->Connect(running[i].config.host, 30);
-        if (!connected) {
-            std::string message = connected.error().message();
-            if (message.empty())
-                message = "failed to connect tick source";
-            cleanup_launched(launched_count);
-            return std::unexpected(MakeError(
-                std::errc::io_error,
-                "tick node[" + std::to_string(i) + "] (" + running[i].config.host +
-                    "): " + message));
-        }
-        running[i].tick_source = std::move(tick_source);
+        NodeFrameContext context;
+        context.scene_index = running[i].scene_index;
+        context.schema_hash = running[i].schema_hash;
+        context.camera = MakeDefaultCamera(options.nodes[i].channel);
+        frame_contexts->emplace(node_id, context);
     }
 
-    size_t started_count = 0;
-    for (size_t i = 0; i < options.nodes.size(); ++i) {
-        auto started = running[i].tick_source->Start();
-        if (!started) {
-            std::string message = started.error().message();
-            if (message.empty())
-                message = "failed to start tick source";
-            for (size_t j = 0; j < started_count; ++j) {
-                if (running[j].tick_source)
-                    running[j].tick_source->Stop();
-            }
-            cleanup_launched(launched_count);
-            return std::unexpected(MakeError(
-                std::errc::io_error,
-                "tick node[" + std::to_string(i) + "] (" + running[i].config.host +
-                    "): " + message));
-        }
-        ++started_count;
+    rs::ClusterDriver::Options driver_options;
+    driver_options.tick.fps = 60.0;
+
+    auto driver = std::make_unique<rs::ClusterDriver>(
+        std::move(driver_nodes), driver_options);
+    driver->SetFrameBuilder(
+        [frame_contexts](const rs::TickFrame&, std::string_view node_id,
+                         rs::Request& req) {
+            const auto it = frame_contexts->find(std::string(node_id));
+            if (it == frame_contexts->end())
+                return;
+            const NodeFrameContext& context = it->second;
+            req.scene = context.scene_index;
+            req.schema_hash = context.schema_hash;
+            req.cameras = {context.camera};
+        });
+
+    auto started = driver->Start();
+    if (!started) {
+        std::string message = started.error().message;
+        if (message.empty())
+            message = "failed to start cluster tick";
+        cleanup_launched(launched_count);
+        return std::unexpected(MakeError(std::errc::io_error, message));
     }
 
+    bool destroyed_while_starting = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (state_ != State::Initialized || !finder_) {
-            for (size_t i = 0; i < options.nodes.size(); ++i) {
-                if (running[i].tick_source)
-                    running[i].tick_source->Stop();
-            }
-            cleanup_launched(launched_count);
-            return std::unexpected(MakeError(
-                std::errc::operation_not_permitted,
-                "UnrealCluster was destroyed while starting"));
+            destroyed_while_starting = true;
+        } else {
+            driver_ = std::move(driver);
+            state_ = State::Running;
         }
-        running_nodes_ = std::move(running);
-        state_ = State::Running;
+    }
+
+    if (destroyed_while_starting) {
+        driver.reset();
+        cleanup_launched(launched_count);
+        return std::unexpected(MakeError(
+            std::errc::operation_not_permitted,
+            "UnrealCluster was destroyed while starting"));
     }
 
     return {};
 }
 
 void UnrealClusterImpl::Destroy() noexcept {
-    std::vector<RunningNode> running;
+    std::unique_ptr<rs::ClusterDriver> driver;
     std::unique_ptr<rs::Finder> finder;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (state_ == State::Destroyed)
             return;
-        running = std::move(running_nodes_);
+        driver = std::move(driver_);
         finder = std::move(finder_);
         state_ = State::Destroyed;
     }
 
-    for (auto& node : running) {
-        if (node.tick_source)
-            node.tick_source->Stop();
-    }
+    driver.reset();
     if (finder)
         finder->Stop();
 }

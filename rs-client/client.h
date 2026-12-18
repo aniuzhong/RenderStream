@@ -6,14 +6,15 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "IRenderStreamClient.h"
+#include "cluster_driver.h"
 #include "finder.h"
 #include "renderstream.hpp"
-#include "tick_source.h"
 
 class RenderStreamClient : public IRenderStreamClient {
 public:
@@ -65,7 +66,7 @@ public:
 
 private:
     void BuildRequest(double t, rs::Request& req);
-    void HandleTickEvent(const rs::TickSource::TickEvent& event);
+    void HandleTickEvent(std::string_view node_id, const rs::TickLink::Event& event);
 
     double      fps_ = 60.0;
 
@@ -80,8 +81,8 @@ private:
     std::vector<std::string>            joint_names_;
     std::vector<rs::skeleton_pose_data> skel_poses_;
 
-    rs::Finder                            finder_;
-    std::unique_ptr<rs::TickSource>       tick_source_;
+    rs::Finder                             finder_;
+    std::unique_ptr<rs::ClusterDriver>     driver_;
 
     std::atomic<bool>                     running_{false};
     enum LegacyState { Ready = 0, Connecting, Running, Stopping, Error };
